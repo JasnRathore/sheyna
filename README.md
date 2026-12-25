@@ -278,6 +278,8 @@ Context usage is estimated from message sizes at about 3.5 characters per token.
 
 Use sheyna on your PC from an Android phone with Tailscale. The daemon serves a small mobile web app on a loopback port; `tailscale serve` publishes it over HTTPS on your tailnet only. Nothing is exposed to the public internet and Funnel is not used.
 
+There is a native Android app in [`android/`](android/). It wraps the same remote UI in a full-screen WebView with a native first-run setup screen, saved server URL, microphone permission handling, error/retry screen and Android back-button support. Build the debug APK with `npm run android:build` (needs JDK 17+ and the Android SDK; set `ANDROID_HOME` or `android/local.properties`), then install `dist-release/sheyna-android-debug.apk` with `adb install -r dist-release/sheyna-android-debug.apk` or by opening the file on the phone. On first launch enter the URL from `sheyna remote on` and the optional pairing code; later launches open the saved server directly.
+
 ```text
 sheyna remote on                 # start remote access, print URL, code and QR
 sheyna remote status             # daemon, Tailscale, URL and paired devices
@@ -379,6 +381,7 @@ src/daemon.ts          background session daemon
 src/bridge.ts          JSON-lines protocol for the desktop app
 src/voice/             speech input, term resolver, reply language preference, spoken replies
 src/remote/            Tailscale remote daemon gateway, pairing, commands and mobile PWA
+android/               native Android WebView app for remote access
 desktop/               Tauri + React desktop app
 docs/                  survey, Sarvam notes, demo script
 benchmarks/            sample repo and task set

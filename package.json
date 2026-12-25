@@ -18,6 +18,7 @@
     "predev": "node scripts/build-remote-ui.mjs",
     "dev": "tsx src/cli.ts",
     "build:remote": "node scripts/build-remote-ui.mjs",
+    "android:build": "node scripts/build-android.mjs",
     "build": "node scripts/clean.mjs && node scripts/build-remote-ui.mjs && tsc -p tsconfig.json",
     "bundle:cli": "node scripts/bundle-cli.mjs",
     "bundle:standalone": "node scripts/bundle-standalone.mjs",

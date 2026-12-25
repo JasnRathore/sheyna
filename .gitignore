@@ -7,3 +7,9 @@ website/.next/
 .DS_Store
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
+android/.gradle/
+android/.idea/
+android/build/
+android/app/build/
+android/local.properties
+android/captures/
