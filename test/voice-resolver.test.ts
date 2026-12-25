@@ -107,6 +107,28 @@ describe("language detection", () => {
     assert.equal(detectLang("rename getUser", "mr-IN"), "mr-IN");
     assert.equal(detectLang("rename getUser"), "en-IN");
   });
+
+  it("auto-detects romanized Hinglish (Hindi and Marathi)", () => {
+    assert.equal(detectLang("mujhe login check fix karna hai"), "hi-IN");
+    assert.equal(detectLang("login file change kar do"), "hi-IN");
+    assert.equal(detectLang("yaar login check theek karo"), "hi-IN");
+    assert.equal(detectLang("mala login check fix karaycha ahe"), "mr-IN");
+    assert.equal(detectLang("login check theek kara"), "mr-IN");
+    assert.equal(detectLang("login file badla"), "mr-IN");
+    // No hint and no Indian markers stays English.
+    assert.equal(detectLang("fix the login check in src/auth.js"), "en-IN");
+    // Mixed Devanagari + English keeps the detected language.
+    assert.equal(detectLang("login फाइल change kar do"), "hi-IN");
+  });
+
+  it("auto detection flows through resolveUtterance without a hint", () => {
+    const hi = resolveUtterance("mujhe user service file change karna hai", glossary);
+    assert.equal(hi.utterance.lang, "hi-IN");
+    assert.ok(hi.utterance.resolved.includes("src/userService.ts"), hi.utterance.resolved);
+    const mr = resolveUtterance("mala user service file badli", glossary);
+    assert.equal(mr.utterance.lang, "mr-IN");
+    assert.ok(mr.utterance.resolved.includes("src/userService.ts"), mr.utterance.resolved);
+  });
 });
 
 describe("term resolver", () => {

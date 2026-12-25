@@ -70,7 +70,7 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [dragging, setDragging] = useState(false);
   // Voice / learn mode: hold-to-talk plus the term resolver, plan confirmation and explanation pipeline.
-  const [lang, setLang] = useState("hi-IN");
+  const [lang, setLang] = useState("auto");
   const [voiceOn, setVoiceOn] = useState(() => { try { return localStorage.getItem("voiceOn") === "1"; } catch { return false; } });
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -268,7 +268,8 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
         candidates?: { term: string; kind: string; path?: string }[];
       }>("voiceTranscribe", { audio: btoa(binary), mime: blob.type || "audio/webm", lang, durationSeconds });
       if (res.transcript) edit(res.transcript);
-      if (typeof res.lang === "string") setLang(res.lang);
+      // In Auto mode keep detecting each message; only fill in a blank/saved choice.
+      if (typeof res.lang === "string" && lang !== "auto") setLang(res.lang);
       setVoiceOn(true);
       try { localStorage.setItem("voiceOn", "1"); } catch {}
       if (Array.isArray(res.ambiguous) && res.ambiguous.length > 0 && res.phrase !== undefined && res.candidates !== undefined) {
@@ -483,17 +484,18 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
             </div>
           </div>
         )}
-        <Textarea onPaste={onPaste} ref={input} rows={1} value={text} placeholder={state.busy ? "Add a follow-up. It runs after this task." : voiceOn ? "Speak or type in your language, then confirm the plan" : "Describe a task, or type / for commands, @ for files"} aria-label="Message"
+        <Textarea onPaste={onPaste} ref={input} rows={1} value={text} placeholder={state.busy ? "Add a follow-up. It runs after this task." : voiceOn ? "Speak or type in Hindi, Marathi, English or Hinglish, then confirm the plan" : "Describe a task, or type / for commands, @ for files"} aria-label="Message"
           className="max-h-52 min-h-10 resize-none border-0 bg-transparent px-2 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
           onChange={(e) => edit(e.target.value, e.target.selectionStart)} onSelect={(e) => setCaret(e.currentTarget.selectionStart)} onKeyDown={onKeyDown} />
         <div className="flex items-center gap-1.5">
           <Button variant="ghost" size="icon" className="text-muted-foreground size-7" title="Attach files" aria-label="Attach files"
             onClick={() => void pickFiles()}><Paperclip /></Button>
           <Select value={lang} onValueChange={(value) => { setLang(value); void request("saveVoiceSettings", { lang: value }).catch(() => {}); }}>
-            <SelectTrigger size="sm" aria-label="Voice language" title="Voice language" className="text-muted-foreground h-7 border-0 bg-transparent text-xs shadow-none dark:bg-transparent">
-              <span>{lang === "mr-IN" ? "मराठी" : lang === "hi-IN" ? "हिन्दी" : "English"}</span>
+            <SelectTrigger size="sm" aria-label="Voice language" title="Voice language (Auto detects Hindi, Marathi or English for each message)" className="text-muted-foreground h-7 border-0 bg-transparent text-xs shadow-none dark:bg-transparent">
+              <span>{lang === "auto" ? "Auto" : lang === "mr-IN" ? "मराठी" : lang === "hi-IN" ? "हिन्दी" : "English"}</span>
             </SelectTrigger>
             <SelectContent position="popper" side="top">
+              <SelectItem value="auto">Auto</SelectItem>
               <SelectItem value="hi-IN">हिन्दी</SelectItem>
               <SelectItem value="mr-IN">मराठी</SelectItem>
               <SelectItem value="en-IN">English</SelectItem>

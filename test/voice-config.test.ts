@@ -61,6 +61,15 @@ describe("voice settings in config.json", () => {
     assert.ok(cleared?.providers?.["sarvam"]);
   });
 
+  it("stores the auto-detect language setting", async () => {
+    const p = paths("auto");
+    await saveVoiceSettings(p, { lang: "auto" });
+    assert.deepEqual(await loadVoiceSettings(p), { lang: "auto" });
+    // An explicit language still overrides it later.
+    await saveVoiceSettings(p, { lang: "mr-IN" });
+    assert.deepEqual(await loadVoiceSettings(p), { lang: "mr-IN" });
+  });
+
   it("ignores malformed voice sections", async () => {
     const p = paths("three");
     await fsp.mkdir(p.home, { recursive: true });

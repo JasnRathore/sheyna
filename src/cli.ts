@@ -1199,6 +1199,16 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
     let armedVoiceTurn: ArmedVoiceTurn | null = null;
     let tuiVoiceOn = false;
     const voiceLanguage = (): Lang => (isLang(voiceSettings.lang) ? voiceSettings.lang : "hi-IN");
+    /**
+     * The language hint for one message: an explicit language wins, "auto" means
+     * detect from the message (STT language_code / romanized and Devanagari markers),
+     * and a missing parameter falls back to the saved session language.
+     */
+    const voiceLangHint = (raw: unknown): Lang | undefined => {
+      if (isLang(raw)) return raw;
+      if (raw === "auto") return undefined;
+      return isLang(voiceSettings.lang) ? voiceSettings.lang : undefined;
+    };
     const sarvamSpeech = async (): Promise<SarvamSpeechClient> =>
       createSarvamSpeech({ apiKey: resolveSarvamKey(process.env, await loadConfig(paths)) });
     /** One-shot completion for the voice steps; does not touch the conversation history. */
@@ -1259,8 +1269,8 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
     ): Promise<PrepareVoiceResult> => {
       if (text.trim().length === 0) throw new Error("Speak or type a request first.");
       const glossary = await voiceGlossary.get();
-      const langHint: Lang = isLang(langParam) ? langParam : voiceLanguage();
-      const resolved = resolveUtterance(text, glossary, { langHint, ...(choices !== undefined ? { choices } : {}) });
+      const langHint = voiceLangHint(langParam);
+      const resolved = resolveUtterance(text, glossary, { ...(langHint !== undefined ? { langHint } : {}), ...(choices !== undefined ? { choices } : {}) });
       const first = resolved.ambiguous[0];
       if (first !== undefined) {
         return {
@@ -3136,12 +3146,12 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         const text = String(params.text ?? "").trim();
         if (text.length === 0) throw new Error("Speak or type a request first.");
         const glossary = await voiceGlossary.get();
-        const langHint = isLang(params.lang) ? params.lang : voiceLanguage();
+        const langHint = voiceLangHint(params.lang);
         const choices =
           params.choices !== null && typeof params.choices === "object" && !Array.isArray(params.choices)
             ? (params.choices as Record<string, string>)
             : undefined;
-        const resolved = resolveUtterance(text, glossary, { langHint, ...(choices !== undefined ? { choices } : {}) });
+        const resolved = resolveUtterance(text, glossary, { ...(langHint !== undefined ? { langHint } : {}), ...(choices !== undefined ? { choices } : {}) });
         const first = resolved.ambiguous[0];
         return {
           lang: resolved.utterance.lang,
@@ -3749,14 +3759,19 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
               ui.printInfo("Voice session off.", { force: true });
             } else if (arg === "") {
               tuiVoiceOn = !tuiVoiceOn;
-              ui.printInfo(tuiVoiceOn ? `Voice session on (${languageName(voiceLanguage())}).` : "Voice session off.", { force: true });
-            } else if (arg === "hi" || arg === "mr" || arg === "en") {
-              const lang: Lang = arg === "hi" ? "hi-IN" : arg === "mr" ? "mr-IN" : "en-IN";
+              ui.printInfo(tuiVoiceOn ? `Voice session on (${voiceSettings.lang === "auto" ? "auto-detect" : languageName(voiceLanguage())}).` : "Voice session off.", { force: true });
+            } else if (arg === "hi" || arg === "mr" || arg === "en" || arg === "auto") {
+              const lang: Lang | "auto" = arg === "auto" ? "auto" : arg === "hi" ? "hi-IN" : arg === "mr" ? "mr-IN" : "en-IN";
               tuiVoiceOn = true;
               voiceSettings = await saveVoiceSettings(paths, { ...voiceSettings, lang }).catch(() => ({ ...voiceSettings, lang }));
-              ui.printInfo(`Voice session on (${languageName(lang)}). Typed messages go through the term resolver, plan confirmation and explanation pipeline.`, { force: true });
+              ui.printInfo(
+                lang === "auto"
+                  ? "Voice session on (auto-detect language from each message). Typed messages go through the term resolver, plan confirmation and explanation pipeline."
+                  : `Voice session on (${languageName(lang)}). Typed messages go through the term resolver, plan confirmation and explanation pipeline.`,
+                { force: true },
+              );
             } else {
-              ui.printInfo("Usage: /voice [on|off|hi|mr|en]", { force: true });
+              ui.printInfo("Usage: /voice [on|off|auto|hi|mr|en]", { force: true });
             }
             continue;
           }

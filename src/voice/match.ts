@@ -181,14 +181,25 @@ const HINDI_MARKERS = [
   "चाहिए", "बताओ", "समझाओ", "क्या", "क्यों", "कहाँ", "अब", "लेकिन", "इसे", "उसे", "यह", "वह", "होता", "गया",
   "गई", "दो", "कर", "दिखाओ", "ठीक",
 ];
-const ROMAN_MARATHI = ["aahe", "nahi", "kara", "mala", "aani", "madhe", "sathi", "karto", "karte", "pahije", "bagh", "kay", "kasa", "kashi"];
-const ROMAN_HINDI = ["hai", "nahin", "nahi", "karo", "karen", "mujhe", "mera", "meri", "aap", "aur", "mein", "chahiye", "batao", "samjhao", "kya", "kyun", "dikhao"];
+const ROMAN_MARATHI = [
+  "aahe", "ahe", "aahet", "ahet", "nahi", "nay", "mala", "tula", "tyala", "aani", "ani", "madhe", "sathi", "karto",
+  "karte", "karta", "karaycha", "karaychi", "karayche", "kara", "karun", "pahije", "havi", "havo", "bagh", "bagha",
+  "kay", "kaay", "kasa", "kashi", "kuthe", "zala", "zali", "zale", "hoil", "hota", "hoti", "hote", "aata", "sanga",
+  "dakhva", "badla", "badli", "theek", "thik",
+];
+const ROMAN_HINDI = [
+  "hai", "hain", "nahin", "nahi", "karo", "karen", "karna", "karni", "karne", "karunga", "kardo", "kar", "mujhe",
+  "muje", "mera", "meri", "mere", "aap", "aur", "mein", "chahiye", "chaiye", "batao", "samjhao", "kya", "kyun", "kyon",
+  "dikhao", "dikhana", "banao", "banana", "chalao", "chala", "lagao", "lagana", "theek", "thik", "acha", "accha",
+  "kuch", "sab", "kyunki", "phir", "abhi", "baad", "pehle", "yaar", "bhai", "thoda", "zara", "matlab", "samajh",
+];
 
 function markerScore(words: readonly string[], markers: readonly string[]): number {
   let score = 0;
   for (const w of words) {
     for (const marker of markers) {
-      if (w === marker || (marker.length >= 3 && w.startsWith(marker))) {
+      // Prefix matching only for longer markers so short words like "kar" do not swallow Marathi "kara"/"karta".
+      if (w === marker || (marker.length >= 4 && w.startsWith(marker))) {
         score++;
         break;
       }

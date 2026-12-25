@@ -35,8 +35,8 @@ export interface ModelSelection {
 
 /** Voice harness settings shared by the desktop app and TUI. */
 export interface VoiceSettings {
-  /** Language the student picked for the voice session (hi-IN, mr-IN or en-IN). */
-  lang?: Lang;
+  /** Language the student picked for the voice session (hi-IN, mr-IN or en-IN), or "auto" to detect each message. */
+  lang?: Lang | "auto";
   /** Per-model input routing, keyed by "provider/model". Missing entries use the provider default. */
   routes?: Record<string, ModelProfile["input"]>;
   /** Teach-mode level; beginner unless changed. */
@@ -741,7 +741,7 @@ function parseVoiceSettings(raw: unknown): VoiceSettings | null {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
   const out: VoiceSettings = {};
-  if (isLang(o["lang"])) out.lang = o["lang"];
+  if (isLang(o["lang"]) || o["lang"] === "auto") out.lang = o["lang"];
   if (o["teachLevel"] === "beginner" || o["teachLevel"] === "intermediate") out.teachLevel = o["teachLevel"];
   const routesRaw = o["routes"];
   if (routesRaw !== null && typeof routesRaw === "object" && !Array.isArray(routesRaw)) {

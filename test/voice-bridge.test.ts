@@ -110,6 +110,19 @@ describe("voice harness over the desktop bridge", () => {
       assert.match(resolved.resolved, /src\/login\.ts/);
       assert.equal(resolved.ambiguous.length, 0);
 
+      // Auto-detect language per message: romanized Marathi, romanized Hinglish and plain English.
+      const autoMr = await bridge.rpc<{ lang: string; resolved: string }>("voiceResolve", { text: "mala login फाइल badli", lang: "auto" });
+      assert.equal(autoMr.lang, "mr-IN");
+      assert.match(autoMr.resolved, /src\/login\.ts/);
+      const autoHi = await bridge.rpc<{ lang: string; resolved: string }>("voiceResolve", { text: "mujhe login file change karna hai", lang: "auto" });
+      assert.equal(autoHi.lang, "hi-IN");
+      assert.match(autoHi.resolved, /src\/login\.ts/);
+      const autoEn = await bridge.rpc<{ lang: string }>("voiceResolve", { text: "fix the login check in src/login.ts", lang: "auto" });
+      assert.equal(autoEn.lang, "en-IN");
+      // Picking a language pins it even with an English-only message.
+      const pinned = await bridge.rpc<{ lang: string }>("voiceResolve", { text: "fix the login check", lang: "mr-IN" });
+      assert.equal(pinned.lang, "mr-IN");
+
       // Prepare: intent comes from the model (first fake turn), plan is not executed.
       const prepared = await bridge.rpc<{
         status: string;
