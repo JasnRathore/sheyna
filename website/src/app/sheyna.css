@@ -1,0 +1,43 @@
+/* Yatra One sets the site header: the wordmark and its links. */
+.nav-brand-name, .nav-link { font-family: var(--font-yatra), var(--font-sans); }
+
+/* The original sets this per language to fit longer headlines. English only here. */
+.home :is(h1, h2, .relay) { --fit: 1; }
+
+/* Stand-ins for the screenshots and posts on the original page. */
+.win { overflow: hidden; border: 1px solid var(--border-strong); border-radius: 12px; background: #000; container-type: inline-size; text-align: left; }
+.win-bar { display: flex; align-items: center; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--border); color: var(--fg-muted); font-size: 12px; }
+.win-bar i { width: 9px; height: 9px; border-radius: 50%; background: #333; }
+.win-bar span { margin-left: 8px; }
+.win pre { padding: 5cqw; overflow: hidden; font-family: var(--font-mono); line-height: 1.7; white-space: pre-wrap; }
+.hero-desktop .win { aspect-ratio: 16 / 10; }
+.hero-desktop pre { font-size: 1.9cqw; }
+/* Desktop windows only: the original's phone-shaped cards are landscape here. */
+.hero-second .win { aspect-ratio: 16 / 10; }
+.hero-second pre { font-size: 2.7cqw; }
+.s-phones figure .win { aspect-ratio: 16 / 10; }
+.s-phones figure pre { font-size: 2.9cqw; }
+/* The terminal sits over the lower right of the main window, clear of the headline and buttons. */
+.hero-second { --r: 4deg; position: absolute; z-index: 2; top: calc(var(--u) * 650); left: calc(50% + var(--u) * 200); width: calc(var(--u) * 500); }
+@media (max-width: 900px) {
+  .home .hero-stage .hero-second { position: relative; top: 0; left: 0; width: min(86%, 600px); margin: 28px 0 0 auto; }
+}
+@media (max-width: 560px) {
+  .home .hero-stage .hero-second { position: absolute; top: 74vw; left: auto; right: 3vw; width: 78vw; margin: 0; }
+}
+.home .phones-row { display: grid; grid-template-columns: repeat(2, minmax(0, 520px)); justify-content: center; gap: 56px 48px; margin-inline: 0; }
+.home .phones-row figure:nth-child(n) { width: auto; margin: 0; flex-direction: column; }
+.home .phones-row figure:nth-child(even) { translate: 0 36px; }
+.home .phones-row figure:nth-child(n) figcaption { padding-inline: 14px; }
+@media (max-width: 760px) {
+  .home .phones-row { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+  .home .phones-row figure:nth-child(even) { translate: none; }
+}
+.caption-icon { margin-bottom: 8px; }
+.note-icon { margin-bottom: 10px; }
+.stack { display: flex; gap: 14px; margin-top: 18px; }
+.send svg, .name svg { fill: initial; stroke: none; }
+.send svg { width: 26px; height: 26px; }
+.install { font-family: var(--font-mono); font-size: 14px; color: var(--fg-muted); }
+.note { font-size: var(--tweet-size, 17px); line-height: var(--tweet-leading, 1.35); letter-spacing: -0.02em; }
+.note span { display: block; margin-top: 10px; color: var(--fg-muted); font-size: 14px; letter-spacing: 0; }
