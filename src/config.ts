@@ -580,7 +580,7 @@ function fromProfile(profile: ProviderProfile, opts: { source: "env" | "config";
     savedName: profile.name,
     kind: profile.kind,
     baseUrl: profile.baseUrl,
-    apiKey: opts.apiKey ?? profile.apiKey ?? "",
+    apiKey: opts.apiKey ?? activeKeyValue(profile),
     models: [...(profile.models ?? [])],
     ...(model !== undefined ? { model } : {}),
     ...(maxTokens !== undefined ? { maxTokens } : {}),
@@ -657,10 +657,14 @@ export function resolveProvider(env: NodeJS.ProcessEnv = process.env, stored: St
   if (typeof wantedProfile === "string" && Object.hasOwn(profiles, wantedProfile)) {
     const profile = profiles[wantedProfile] as ProviderProfile;
     const kindKey = profile.kind === "sarvam" ? sarvamKey : openaiKey;
+    const savedKey = activeKeyValue(profile);
     const storedModel = stored?.defaultModel?.provider === wantedProfile ? stored.defaultModel.model : undefined;
     return fromProfile(profile, {
       source: "config",
-      ...(kindKey || genericKey ? { apiKey: kindKey || genericKey } : {}),
+      // A saved profile's own key wins over ambient OPENAI_API_KEY / SARVAM_API_KEY,
+      // which often belong to another tool or account. Environment keys only fill
+      // in when the profile has no saved key.
+      ...(savedKey.length === 0 && (kindKey || genericKey) ? { apiKey: kindKey || genericKey } : {}),
       ...(envModel !== undefined ? { model: envModel } : storedModel !== undefined ? { model: storedModel } : {}),
       ...(envMax !== undefined ? { maxTokens: envMax } : {}),
     });

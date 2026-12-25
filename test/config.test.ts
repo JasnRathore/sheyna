@@ -248,6 +248,44 @@ describe("resolveProvider", () => {
     assert.equal(openai?.baseUrl, OPENAI_BASE_URL);
   });
 
+  it("keeps a saved profile's own key over ambient OPENAI_API_KEY / SARVAM_API_KEY", () => {
+    const tokenharbour: ProviderProfile = {
+      name: "tokenharbour",
+      kind: "openai-compatible",
+      baseUrl: "https://tokenharbor.ai/v1",
+      keys: [{ id: "default", apiKey: "sk_saved" }],
+      activeKeyId: "default",
+      model: "deepseek-v4.1-flash:free",
+    };
+    const env = {
+      OPENAI_API_KEY: "sk_env",
+      OPENAI_BASE_URL: "https://tokenharbor.ai/v1",
+      OPENAI_API_BASE: "https://tokenharbor.ai/v1",
+    };
+    const resolved = resolveProvider(env, {
+      providers: { tokenharbour },
+      defaultModel: { provider: "tokenharbour", model: "deepseek-v4.1-flash:free" },
+    });
+    assert.equal(resolved?.apiKey, "sk_saved");
+    assert.equal(resolved?.baseUrl, tokenharbour.baseUrl);
+    assert.equal(resolved?.model, "deepseek-v4.1-flash:free");
+    assert.equal(resolved?.source, "config");
+
+    const sarvam: ProviderProfile = {
+      name: "sarvam",
+      kind: "sarvam",
+      baseUrl: SARVAM_BASE_URL,
+      keys: [{ id: "work", apiKey: "sk_sarvam_saved" }],
+      activeKeyId: "work",
+      model: "sarvam-105b",
+    };
+    const fromSarvam = resolveProvider(
+      { SARVAM_API_KEY: "sk_sarvam_env" },
+      { providers: { sarvam }, defaultModel: { provider: "sarvam", model: "sarvam-105b" } },
+    );
+    assert.equal(fromSarvam?.apiKey, "sk_sarvam_saved");
+  });
+
   it("does not leak live env credentials into hermetic tests on non-loopback URLs", () => {
     const resolved = resolveProvider(
       { SHEYNA_TEST: "1", NODE_ENV: "test", SHEYNA_BASE_URL: "https://api.sarvam.ai/v2", SARVAM_API_KEY: "sk_live", SHEYNA_API_KEY: "sk_live" },

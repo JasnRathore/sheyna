@@ -149,7 +149,7 @@ Provider profiles live in `~/.sheyna/config.json`. A provider is an endpoint plu
 - When a request fails with 401 or 429 and the provider has more keys, sheyna tries the next saved key and makes it the provider's active key.
 - `defaultModel` is the last used model. `--model`, `--provider` and the environment variables below override it for a run.
 
-Environment overrides take priority over saved profiles:
+Run-level overrides take priority over the saved selection for that run. A saved profile resolved through `defaultModel` keeps its own saved keys, so an ambient `OPENAI_API_KEY` or `SARVAM_API_KEY` from another tool does not replace them; the key variables supply the built-in presets, keyless profiles, or an explicit `SHEYNA_PROVIDER` override.
 
 | Variable | Meaning |
 | --- | --- |
