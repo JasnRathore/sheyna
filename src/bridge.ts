@@ -55,6 +55,11 @@ export class BridgeUi extends Ui {
     this.send({ type: "clear" });
   }
 
+  /** Send an event the typed Ui methods do not cover (voice cards, voice results). */
+  event(payload: BridgeEvent): void {
+    this.send(payload);
+  }
+
   protected override status(text = ""): void {
     const plain = stripAnsi(text);
     if (this.collected !== null) this.collected.push(plain);

@@ -70,6 +70,7 @@ import {
   loadConfig,
   loadHistory,
   loadSessionSettings,
+  loadVoiceSettings,
   removeProvider,
   removeProviderKey,
   resolveProvider,
@@ -77,12 +78,14 @@ import {
   saveHistory,
   saveProvider,
   saveSessionSettings,
+  saveVoiceSettings,
   setActiveProviderKey,
   touchProviderKey,
   uniqueKeyId,
   uniqueProfileName,
   type ConfigPaths,
   type ResolvedProvider,
+  type VoiceSettings,
 } from "./config.js";
 import {
   checkProviderStatus,
@@ -127,6 +130,15 @@ import { runDoctorCommand } from "./doctor.js";
 import { runPathsCommand } from "./paths.js";
 import { runUpdateCommand } from "./update.js";
 import { cliRuntime, moduleFileUrl } from "./cli-runtime.js";
+import { createGlossaryCache, glossaryKeyterms, type Glossary } from "./voice/glossary.js";
+import { resolveUtterance } from "./voice/match.js";
+import { isLang, languageName, type Intent, type Lang, type ModelProfile, type Utterance } from "./voice/types.js";
+import { createSarvamSpeech, resolveSarvamKey, type SarvamSpeechClient } from "./voice/sarvam-speech.js";
+import { resolveModelProfile, routeUtterance, type RoutedInput, type TranslateFn } from "./voice/router.js";
+import { requestIntent } from "./voice/intent.js";
+import { enforceVoicePolicy, VOICE_DATA_NOTICE, VoicePolicy, type RiskRequest, type ExtraWriteRequest } from "./voice/session.js";
+import { explainChange } from "./voice/explain.js";
+import { buildTeachFeedback, buildTeachQuestion, type TeachLevel } from "./voice/teach.js";
 
 declare const __SHEYNA_VERSION__: string | undefined;
 const pkg: { version: string } = (() => {
@@ -1167,10 +1179,155 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       workspaceRoot,
       getRules: () => rules,
     });
+
+    // ---- voice harness -------------------------------------------------------
+    let activeVoicePolicy: VoicePolicy | null = null;
+    const voiceGuardedTools = enforceVoicePolicy(runtimeTools, () => activeVoicePolicy);
+    let voiceSettings: VoiceSettings = await loadVoiceSettings(paths).catch(() => ({}) as VoiceSettings);
+    const voiceGlossary = createGlossaryCache(workspaceRoot);
+    type PendingVoiceTurn = {
+      id: string;
+      lang: Lang;
+      original: string;
+      intent: Intent;
+      promptText: string;
+      utterance: Utterance;
+      routed: RoutedInput;
+    };
+    type ArmedVoiceTurn = { policy: VoicePolicy; promptText: string; intent: Intent; lang: Lang };
+    let pendingVoiceTurn: PendingVoiceTurn | null = null;
+    let armedVoiceTurn: ArmedVoiceTurn | null = null;
+    let tuiVoiceOn = false;
+    const voiceLanguage = (): Lang => (isLang(voiceSettings.lang) ? voiceSettings.lang : "hi-IN");
+    const sarvamSpeech = async (): Promise<SarvamSpeechClient> =>
+      createSarvamSpeech({ apiKey: resolveSarvamKey(process.env, await loadConfig(paths)) });
+    /** One-shot completion for the voice steps; does not touch the conversation history. */
+    const voiceComplete = async (messages: ChatMessage[], signal?: AbortSignal): Promise<string> => {
+      const result = await requireClient().streamCompletion({
+        messages,
+        model: activeModel,
+        sessionId: affinityId,
+        ...(signal !== undefined ? { signal } : {}),
+      });
+      return result.text;
+    };
+    const voiceTranslator = async (): Promise<TranslateFn | undefined> => {
+      const speech = await sarvamSpeech();
+      if (!speech.configured) return undefined;
+      return async (text, o) => (await speech.translate(text, o)).text;
+    };
+    const askVoiceApproval = async (prompt: string): Promise<boolean> => {
+      if (reader === null) return false;
+      const answer = await reader.question(prompt, { kind: "confirm", remember: false, escape: "cancel" });
+      const trimmed = (answer ?? "").trim().toLowerCase();
+      return trimmed === "y" || trimmed === "yes";
+    };
+    const voiceVocabulary = (glossary: Glossary): string[] => {
+      const out: string[] = [];
+      for (const entry of glossary.entries) {
+        if (entry.kind === "file" || entry.kind === "symbol" || entry.kind === "script") out.push(entry.term);
+        if (out.length >= 400) break;
+      }
+      return out;
+    };
+    type PrepareVoiceResult =
+      | {
+          status: "ambiguous";
+          lang: Lang;
+          phrase: string;
+          key: string;
+          candidates: Array<{ term: string; kind: string; path?: string; score: number; matched: string }>;
+        }
+      | {
+          status: "confirm";
+          id: string;
+          lang: Lang;
+          intent: Intent;
+          utterance: Utterance;
+          model: ModelProfile;
+          routed: { text: string; translated: boolean; fallback?: string };
+        };
+    /**
+     * Resolve repo terms, route the input for the selected model, and ask the
+     * model for a validated Intent. Nothing runs and no file changes here.
+     */
+    const prepareVoiceTurn = async (
+      text: string,
+      langParam: unknown,
+      choices?: Readonly<Record<string, string>>,
+      signal?: AbortSignal,
+    ): Promise<PrepareVoiceResult> => {
+      if (text.trim().length === 0) throw new Error("Speak or type a request first.");
+      const glossary = await voiceGlossary.get();
+      const langHint: Lang = isLang(langParam) ? langParam : voiceLanguage();
+      const resolved = resolveUtterance(text, glossary, { langHint, ...(choices !== undefined ? { choices } : {}) });
+      const first = resolved.ambiguous[0];
+      if (first !== undefined) {
+        return {
+          status: "ambiguous",
+          lang: resolved.utterance.lang,
+          phrase: first.phrase,
+          key: first.key,
+          candidates: first.candidates,
+        };
+      }
+      const { intent } = await requestIntent(voiceComplete, {
+        text: resolved.utterance.resolved,
+        original: text,
+        lang: resolved.utterance.lang,
+        vocabulary: voiceVocabulary(glossary),
+        ...(signal !== undefined ? { signal } : {}),
+      });
+      const settings = await loadVoiceSettings(paths).catch(() => voiceSettings);
+      const profile = resolveModelProfile({
+        provider: provider?.savedName ?? provider?.name ?? "environment",
+        model: activeModel,
+        ...(provider !== null ? { providerKind: provider.kind } : {}),
+        ...(settings.routes !== undefined ? { routes: settings.routes } : {}),
+      });
+      const translate = profile.input === "english" ? await voiceTranslator() : undefined;
+      const routed = await routeUtterance(resolved.utterance, profile, translate, signal);
+      const name = languageName(resolved.utterance.lang);
+      const lines = [routed.text];
+      if (intent.kind === "edit") {
+        lines.push(
+          `Approved plan (the student already said yes; only these files may change): ${intent.files.join(", ")}.`,
+          `Make the smallest change that works and verify it if a test command exists. After your reply the student receives a short explanation in ${name}.`,
+        );
+      } else {
+        lines.push(
+          "The student asked only for an explanation: do not modify, create or delete any file, and do not run commands that change anything. Read-only tools only.",
+          `Answer in ${name} (${resolved.utterance.lang}), keeping identifiers and programming terms in English.`,
+        );
+      }
+      const promptText = lines.join("\n\n");
+      const id = randomUUID();
+      pendingVoiceTurn = { id, lang: resolved.utterance.lang, original: text, intent, promptText, utterance: resolved.utterance, routed };
+      return {
+        status: "confirm",
+        id,
+        lang: resolved.utterance.lang,
+        intent,
+        utterance: resolved.utterance,
+        model: profile,
+        routed: { text: routed.text, translated: routed.translated, ...(routed.fallback !== undefined ? { fallback: routed.fallback } : {}) },
+      };
+    };
+    const armVoiceTurn = (pending: PendingVoiceTurn): void => {
+      const policy = new VoicePolicy({
+        root: workspaceRoot,
+        intent: { kind: pending.intent.kind, files: pending.intent.files },
+        approved: true,
+        requestExtraWrite: async (req: ExtraWriteRequest) => askVoiceApproval(`Allow ${req.tool} on another file?\nFile: ${req.path}`),
+        approveRisk: async (req: RiskRequest) => askVoiceApproval(`This needs its own approval (${req.categories.join(", ")}):\n${req.command}`),
+      });
+      armedVoiceTurn = { policy, promptText: pending.promptText, intent: pending.intent, lang: pending.lang };
+    };
     /** Rebuilt for every new conversation so it reflects the mode and effort in force at that moment. */
     const buildInstructions = (): string => {
       const notes: string[] = [];
       if (mode !== "edit") notes.push(describeMode(mode));
+      if (activeVoicePolicy !== null) notes.push(VOICE_DATA_NOTICE);
       if (effort !== "medium") notes.push(effortNote(effort));
       return buildChatInstructions({
         workspaceRoot,
@@ -1222,7 +1379,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       execSignal = thisSignal;
       try {
         return await runExecSandbox(code, {
-          tools: runtimeTools,
+          tools: voiceGuardedTools,
           store,
           describeTool: (name) => describeToolDeclarations(namespaces, name),
           timeoutMs: opts.timeout,
@@ -1480,6 +1637,9 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       }
       const turnController = new AbortController();
       controller = turnController;
+      const voiceTurn = armedVoiceTurn;
+      armedVoiceTurn = null;
+      activeVoicePolicy = voiceTurn !== null ? voiceTurn.policy : null;
       createdThisTurn = false;
       anyCompletedThisTurn = false;
       lastTurnError = null;
@@ -1532,12 +1692,14 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       createdThisTurn = firstMessage;
       const usedCarryOver = carryOver !== null;
       const notices: string[] = [];
+      if (voiceTurn !== null) notices.push(VOICE_DATA_NOTICE);
       if (!firstMessage) {
         if (mode !== toldMode) notices.push(modeNotice(mode));
         if (effort !== toldEffort) notices.push(effortNotice(effort));
         if ((project?.hash ?? "") !== toldProject) notices.push(projectNotice(project));
       }
-      const baseForTurn = usedCarryOver ? `${carryOver}\n\n${text}` : text;
+      const spokenText = voiceTurn !== null ? voiceTurn.promptText : text;
+      const baseForTurn = usedCarryOver ? `${carryOver}\n\n${spokenText}` : spokenText;
       const sentShellNotes = shellNotes.length;
       const attachedBlocks = preparedAttachments.included
         .filter((item) => item.kind === "text")
@@ -1708,6 +1870,50 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         if (provider !== null && provider.savedName !== null && activeModel.length > 0) {
           void saveDefaultModel(paths, { provider: provider.savedName, model: activeModel }).catch(() => {});
         }
+        if (voiceTurn !== null && voiceTurn.intent.kind === "edit") {
+          const changes = await readWorkspaceChanges(workspaceRoot).catch(() => ({ repository: false, status: "", patch: "" }));
+          const resultId = randomUUID();
+          try {
+            const explained = await explainChange(voiceComplete, {
+              lang: voiceTurn.lang,
+              diff:
+                changes.patch.length > 0
+                  ? changes.patch
+                  : "No text diff is available (the workspace may not be a git repository, or the change was not textual).",
+              files: voiceTurn.intent.files,
+              planSummary: voiceTurn.intent.summary,
+            });
+            if (bridge !== null) {
+              bridge.ui.event({
+                type: "voiceResult",
+                id: resultId,
+                lang: voiceTurn.lang,
+                files: voiceTurn.intent.files,
+                summary: voiceTurn.intent.summary,
+                explanation: explained.explanation,
+                spoken: explained.spoken,
+                diff: changes.patch.slice(0, 20_000),
+              });
+            } else {
+              ui.printInfo(explained.explanation, { force: true });
+            }
+          } catch (err) {
+            const message = errorText(err);
+            if (bridge !== null) {
+              bridge.ui.event({
+                type: "voiceResult",
+                id: resultId,
+                lang: voiceTurn.lang,
+                files: voiceTurn.intent.files,
+                summary: voiceTurn.intent.summary,
+                error: message,
+                diff: changes.patch.slice(0, 20_000),
+              });
+            } else {
+              ui.printWarning("Could not explain the change: " + message);
+            }
+          }
+        }
         const reply = currentReply.trim();
         if (reply.length > 0) {
           const asked = [text, ...steered].join("\n\n");
@@ -1751,6 +1957,8 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         return null;
       } finally {
         controller = null;
+        activeVoicePolicy?.revoke();
+        activeVoicePolicy = null;
         ui.stopSpinner();
         saveState();
       }
@@ -2346,6 +2554,61 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       return sendUserMessage(expanded.text, attached);
     };
 
+    /** TUI voice session: typed input through the same resolver, confirmation and policy as desktop. */
+    const sendTuiVoice = async (input: string): Promise<void> => {
+      if (reader === null) {
+        await sendPreparedMessage(input);
+        return;
+      }
+      const choices: Record<string, string> = {};
+      for (let attempt = 0; attempt < 8; attempt++) {
+        let prepared: PrepareVoiceResult;
+        try {
+          prepared = await prepareVoiceTurn(input, voiceSettings.lang, Object.keys(choices).length > 0 ? choices : undefined);
+        } catch (err) {
+          ui.printError(errorText(err));
+          return;
+        }
+        if (prepared.status === "ambiguous") {
+          const options = prepared.candidates.map((c, i) => `${i + 1}. ${c.term}${c.path !== undefined && c.path !== c.term ? ` (${c.path})` : ""}`);
+          const picked = await reader.question(
+            `Which repo term did you mean by "${prepared.phrase}"?\n  ${options.join("\n  ")}\nNumber, or 0 to keep my words: `,
+            { kind: "main", remember: false },
+          );
+          const index = Number((picked ?? "").trim());
+          if (!Number.isInteger(index) || index === 0) {
+            ui.printInfo("Keeping your words; try rephrasing the request.", { force: true });
+            return;
+          }
+          const candidate = prepared.candidates[index - 1];
+          if (candidate === undefined) {
+            ui.printWarning("Pick one of the numbers shown.");
+            continue;
+          }
+          choices[prepared.key] = candidate.term;
+          continue;
+        }
+        const pending = pendingVoiceTurn;
+        if (pending === null || pending.id !== prepared.id) return;
+        pendingVoiceTurn = null;
+        if (prepared.intent.kind === "edit") {
+          const confirm = await reader.question(
+            `Apply this plan?\n${prepared.intent.summary}\nFiles: ${prepared.intent.files.join(", ")}\nType y to apply, anything else to cancel: `,
+            { kind: "confirm", remember: false },
+          );
+          const answer = (confirm ?? "").trim().toLowerCase();
+          if (answer !== "y" && answer !== "yes") {
+            ui.printInfo("Cancelled. No files were changed.", { force: true });
+            return;
+          }
+        }
+        armVoiceTurn(pending);
+        await sendPreparedMessage(input);
+        return;
+      }
+      ui.printWarning("Too many unclear terms; try rephrasing the request.");
+    };
+
     /** Split command arguments into paths, honouring single or double quotes (for /attach "my notes.md"). */
     const parsePathArgs = (arg: string): string[] => {
       const out: string[] = [];
@@ -2819,6 +3082,147 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         return { queued: queuedAttachments.length };
       },
       changes: () => readWorkspaceChanges(workspaceRoot),
+      voiceSettings: async () => await loadVoiceSettings(paths),
+      saveVoiceSettings: async (params) => {
+        const current = await loadVoiceSettings(paths);
+        const next: VoiceSettings = { ...current };
+        if (params.lang === null) delete next.lang;
+        else if (isLang(params.lang)) next.lang = params.lang;
+        if (params.teachLevel === null) delete next.teachLevel;
+        else if (params.teachLevel === "beginner" || params.teachLevel === "intermediate") next.teachLevel = params.teachLevel;
+        const routesPatch = params.routes;
+        if (routesPatch === null) delete next.routes;
+        else if (routesPatch !== null && typeof routesPatch === "object" && !Array.isArray(routesPatch)) {
+          const routes: Record<string, "native" | "english"> = { ...(next.routes ?? {}) };
+          for (const [key, value] of Object.entries(routesPatch as Record<string, unknown>)) {
+            if (value === null) delete routes[key];
+            else if (value === "native" || value === "english") routes[key] = value;
+          }
+          if (Object.keys(routes).length > 0) next.routes = routes;
+          else delete next.routes;
+        }
+        voiceSettings = await saveVoiceSettings(paths, next);
+        return voiceSettings;
+      },
+      voiceTranscribe: async (params) => {
+        const audioRaw = typeof params.audio === "string" ? params.audio : "";
+        if (audioRaw.length === 0) throw new Error("No audio was received. Hold the button and speak, then try again.");
+        const audio = new Uint8Array(Buffer.from(audioRaw, "base64"));
+        const speech = await sarvamSpeech();
+        if (!speech.configured) throw new Error("No Sarvam API key. Add one in Settings > Providers or set SARVAM_API_KEY.");
+        const glossary = await voiceGlossary.get();
+        const langRaw = params.lang;
+        const langValue: Lang | "unknown" = isLang(langRaw) ? langRaw : "unknown";
+        const transcription = await speech.transcribe(audio, {
+          lang: langValue,
+          ...(typeof params.mime === "string" && params.mime.length > 0 ? { mime: params.mime } : {}),
+          ...(typeof params.durationSeconds === "number" ? { durationSeconds: params.durationSeconds } : {}),
+          keyterms: glossaryKeyterms(glossary),
+        });
+        const detected: Lang | undefined = isLang(langRaw) ? langRaw : isLang(transcription.languageCode) ? transcription.languageCode : undefined;
+        const resolved = resolveUtterance(transcription.transcript, glossary, detected !== undefined ? { langHint: detected } : {});
+        const first = resolved.ambiguous[0];
+        return {
+          transcript: transcription.transcript,
+          languageCode: transcription.languageCode,
+          lang: resolved.utterance.lang,
+          resolved: resolved.utterance.resolved,
+          protected: resolved.utterance.protected,
+          ambiguous: resolved.ambiguous,
+          ...(first !== undefined ? { phrase: first.phrase, candidates: first.candidates, key: first.key } : {}),
+        };
+      },
+      voiceResolve: async (params) => {
+        const text = String(params.text ?? "").trim();
+        if (text.length === 0) throw new Error("Speak or type a request first.");
+        const glossary = await voiceGlossary.get();
+        const langHint = isLang(params.lang) ? params.lang : voiceLanguage();
+        const choices =
+          params.choices !== null && typeof params.choices === "object" && !Array.isArray(params.choices)
+            ? (params.choices as Record<string, string>)
+            : undefined;
+        const resolved = resolveUtterance(text, glossary, { langHint, ...(choices !== undefined ? { choices } : {}) });
+        const first = resolved.ambiguous[0];
+        return {
+          lang: resolved.utterance.lang,
+          resolved: resolved.utterance.resolved,
+          protected: resolved.utterance.protected,
+          ambiguous: resolved.ambiguous,
+          ...(first !== undefined ? { phrase: first.phrase, candidates: first.candidates, key: first.key } : {}),
+        };
+      },
+      voicePrepare: async (params) => {
+        const choices =
+          params.choices !== null && typeof params.choices === "object" && !Array.isArray(params.choices)
+            ? (params.choices as Record<string, string>)
+            : undefined;
+        return await prepareVoiceTurn(String(params.text ?? ""), params.lang, choices);
+      },
+      voiceApprove: async (params) => {
+        const pending = pendingVoiceTurn;
+        if (pending === null || String(params.id ?? "") !== pending.id) throw new Error("This plan has expired. Ask again.");
+        const choice = String(params.choice ?? "yes").toLowerCase();
+        if (choice === "cancel" || choice === "no") {
+          pendingVoiceTurn = null;
+          return { status: "cancelled" };
+        }
+        if (choice === "correct") {
+          pendingVoiceTurn = null;
+          return { status: "correct", text: pending.original };
+        }
+        pendingVoiceTurn = null;
+        armVoiceTurn(pending);
+        if (bridge !== null) {
+          bridge.reader.submit(pending.original);
+          return { status: "submitted", id: pending.id, kind: pending.intent.kind, lang: pending.lang };
+        }
+        return { status: "armed", id: pending.id, kind: pending.intent.kind, lang: pending.lang };
+      },
+      voiceSpeak: async (params) => {
+        const text = String(params.text ?? "").trim();
+        if (text.length === 0) throw new Error("There is nothing to speak.");
+        const speech = await sarvamSpeech();
+        if (!speech.configured) throw new Error("No Sarvam API key for speech output.");
+        const lang = isLang(params.lang) ? params.lang : voiceLanguage();
+        const audio = await speech.speak(text, { lang });
+        return { audio: Buffer.from(audio.audio).toString("base64"), mime: audio.mime, lang };
+      },
+      voiceTeachQuestion: async (params) => {
+        const diff = String(params.diff ?? "");
+        if (diff.trim().length === 0) throw new Error("There is no change to ask about.");
+        const lang = isLang(params.lang) ? params.lang : voiceLanguage();
+        const level: TeachLevel = params.level === "intermediate" ? "intermediate" : "beginner";
+        const question = await buildTeachQuestion(voiceComplete, {
+          lang,
+          diff,
+          level,
+          ...(typeof params.explanation === "string" && params.explanation.length > 0 ? { explanation: params.explanation } : {}),
+        });
+        return { question, lang, level };
+      },
+      voiceTeachFeedback: async (params) => {
+        const diff = String(params.diff ?? "");
+        const question = String(params.question ?? "").trim();
+        const answer = String(params.answer ?? "").trim();
+        if (diff.trim().length === 0 || question.length === 0 || answer.length === 0) throw new Error("Answer the question first.");
+        const lang = isLang(params.lang) ? params.lang : voiceLanguage();
+        const level: TeachLevel = params.level === "intermediate" ? "intermediate" : "beginner";
+        return await buildTeachFeedback(voiceComplete, {
+          lang,
+          diff,
+          question,
+          answer,
+          level,
+          ...(typeof params.explanation === "string" && params.explanation.length > 0 ? { explanation: params.explanation } : {}),
+        });
+      },
+      voiceUndo: async () => {
+        if (snapshots === null) throw new Error("Undo is only available in interactive sessions.");
+        const result = await snapshots.undo();
+        const message = formatSnapshotChange("Undid the last change", result);
+        bridge?.publishCatalog();
+        return { message, ...result };
+      },
       renameSession: async (params) => {
         const id = String(params.id);
         const title = String(params.title ?? "").trim();
@@ -3338,6 +3742,25 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
             continue;
           }
 
+          if (/^\/voice(?:\s|$)/.test(input)) {
+            const arg = input.slice("/voice".length).trim().toLowerCase();
+            if (arg === "off") {
+              tuiVoiceOn = false;
+              ui.printInfo("Voice session off.", { force: true });
+            } else if (arg === "") {
+              tuiVoiceOn = !tuiVoiceOn;
+              ui.printInfo(tuiVoiceOn ? `Voice session on (${languageName(voiceLanguage())}).` : "Voice session off.", { force: true });
+            } else if (arg === "hi" || arg === "mr" || arg === "en") {
+              const lang: Lang = arg === "hi" ? "hi-IN" : arg === "mr" ? "mr-IN" : "en-IN";
+              tuiVoiceOn = true;
+              voiceSettings = await saveVoiceSettings(paths, { ...voiceSettings, lang }).catch(() => ({ ...voiceSettings, lang }));
+              ui.printInfo(`Voice session on (${languageName(lang)}). Typed messages go through the term resolver, plan confirmation and explanation pipeline.`, { force: true });
+            } else {
+              ui.printInfo("Usage: /voice [on|off|hi|mr|en]", { force: true });
+            }
+            continue;
+          }
+
           const commandMatch = /^\/([A-Za-z][\w-]*)(?:\s+([\s\S]*))?$/.exec(input);
           if (commandMatch !== null) {
             const name = (commandMatch[1] ?? "").toLowerCase();
@@ -3531,7 +3954,8 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
             continue;
           }
 
-          await sendPreparedMessage(input);
+          if (tuiVoiceOn) await sendTuiVoice(input);
+          else await sendPreparedMessage(input);
         }
         return 0;
       }
