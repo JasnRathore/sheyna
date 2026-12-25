@@ -306,8 +306,8 @@ function contextBonus(tokens: readonly Token[], afterIndex: number, kind: Glossa
   let bonus = 0;
   for (let k = afterIndex; k < Math.min(tokens.length, afterIndex + 3); k++) {
     const word = tokens[k]!.lower;
-    if (FILE_CUES.has(word)) bonus = Math.max(bonus, kind === "file" ? 10 : 0);
-    if (SYMBOL_CUES.has(word)) bonus = Math.max(bonus, kind === "symbol" ? 10 : 0);
+    if (FILE_CUES.has(word)) bonus = Math.max(bonus, kind === "file" ? 40 : 0);
+    if (SYMBOL_CUES.has(word)) bonus = Math.max(bonus, kind === "symbol" ? 40 : 0);
   }
   return bonus;
 }

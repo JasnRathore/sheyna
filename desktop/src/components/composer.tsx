@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronsUpDown, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, ChevronsUpDown, GraduationCap, LoaderCircle, Mic, Paperclip, Square, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -29,6 +29,21 @@ const PAUSE_MS = 250;
 
 const EFFORTS: [string, string][] = [["low", "Low"], ["medium", "Medium"], ["high", "High"]];
 
+type VoicePlanPayload = {
+  id: string;
+  lang: string;
+  intent: { kind: "edit" | "explain"; summary: string; files: string[] };
+  text: string;
+};
+
+type Ambiguity = {
+  text: string;
+  phrase: string;
+  key: string;
+  candidates: { term: string; kind: string; path?: string }[];
+  choices: Record<string, string>;
+};
+
 type Props = {
   state: State;
   cwd: string;
@@ -38,9 +53,11 @@ type Props = {
   suggestions?: Suggestions;
   send: (m: object) => void;
   command: (text: string) => void;
+  request: <T>(method: string, params?: Record<string, unknown>) => Promise<T>;
+  onVoicePlan: (plan: VoicePlanPayload) => void;
 };
 
-export function Composer({ state, cwd, savedId, history, completion, suggestions, send, command }: Props) {
+export function Composer({ state, cwd, savedId, history, completion, suggestions, send, command, request, onVoicePlan }: Props) {
   const draftKey = desktopDraftKey({ sessionId: savedId, saved: Boolean(savedId), workspace: cwd });
   const prevDraftKey = useRef(draftKey);
   const [text, setText] = useState(() => readDesktopDraft(draftKey));
@@ -52,6 +69,18 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
   const nextAttachment = useRef(1);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [dragging, setDragging] = useState(false);
+  // Voice / learn mode: hold-to-talk plus the term resolver, plan confirmation and explanation pipeline.
+  const [lang, setLang] = useState("hi-IN");
+  const [voiceOn, setVoiceOn] = useState(() => { try { return localStorage.getItem("voiceOn") === "1"; } catch { return false; } });
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [ambiguity, setAmbiguity] = useState<Ambiguity | null>(null);
+  const recorder = useRef<MediaRecorder | null>(null);
+  const chunks = useRef<Blob[]>([]);
+  const startedAt = useRef(0);
+  const capTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typed = hidden ? null : text.match(/^\/(\S*)$/);
   // The @file mention the caret is at the end of, if any.
   const mentioning = !hidden && /(?:^|\s)@(?:"[^"\n]*|[^\s"]*)$/.test(text.slice(0, caret)) && /^(\s|$)/.test(text.slice(caret));
@@ -169,6 +198,131 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
     });
   };
 
+  useEffect(() => {
+    let alive = true;
+    void request<{ lang?: string }>("voiceSettings")
+      .then((settings) => { if (alive && typeof settings.lang === "string") setLang(settings.lang); })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      if (capTimer.current !== null) clearTimeout(capTimer.current);
+      recorder.current?.stream.getTracks().forEach((track) => track.stop());
+    };
+  }, []);
+
+  const prepareVoice = async (raw: string, choices?: Record<string, string>) => {
+    setVoiceBusy(true);
+    setVoiceError(null);
+    try {
+      const res = await request<{
+        status: "ambiguous" | "confirm";
+        lang?: string;
+        phrase?: string;
+        key?: string;
+        candidates?: { term: string; kind: string; path?: string }[];
+        id?: string;
+        intent?: { kind: "edit" | "explain"; summary: string; files: string[] };
+      }>("voicePrepare", {
+        text: raw,
+        lang,
+        ...(choices !== undefined && Object.keys(choices).length > 0 ? { choices } : {}),
+      });
+      if (res.status === "ambiguous" && res.phrase !== undefined && res.candidates !== undefined) {
+        setAmbiguity({ text: raw, phrase: res.phrase, key: res.key ?? res.phrase.toLowerCase(), candidates: res.candidates, choices: choices ?? {} });
+        return;
+      }
+      setAmbiguity(null);
+      if (res.status === "confirm" && res.id !== undefined && res.intent !== undefined) {
+        edit("");
+        if (res.intent.kind === "edit") onVoicePlan({ id: res.id, lang: res.lang ?? lang, intent: res.intent, text: raw });
+        else await request("voiceApprove", { id: res.id, choice: "yes" });
+      }
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVoiceBusy(false);
+    }
+  };
+
+  const pickCandidate = (term: string) => {
+    if (!ambiguity) return;
+    const choices = { ...ambiguity.choices, [ambiguity.key]: term };
+    setAmbiguity({ ...ambiguity, choices });
+    void prepareVoice(ambiguity.text, choices);
+  };
+
+  const transcribe = async (blob: Blob, durationSeconds: number) => {
+    setTranscribing(true);
+    setVoiceError(null);
+    try {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let binary = "";
+      const step = 0x8000;
+      for (let i = 0; i < bytes.length; i += step) binary += String.fromCharCode(...bytes.subarray(i, i + step));
+      const res = await request<{
+        transcript: string;
+        lang?: string;
+        ambiguous?: unknown[];
+        phrase?: string;
+        key?: string;
+        candidates?: { term: string; kind: string; path?: string }[];
+      }>("voiceTranscribe", { audio: btoa(binary), mime: blob.type || "audio/webm", lang, durationSeconds });
+      if (res.transcript) edit(res.transcript);
+      if (typeof res.lang === "string") setLang(res.lang);
+      setVoiceOn(true);
+      try { localStorage.setItem("voiceOn", "1"); } catch {}
+      if (Array.isArray(res.ambiguous) && res.ambiguous.length > 0 && res.phrase !== undefined && res.candidates !== undefined) {
+        setAmbiguity({ text: res.transcript, phrase: res.phrase, key: res.key ?? res.phrase.toLowerCase(), candidates: res.candidates, choices: {} });
+      } else setAmbiguity(null);
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTranscribing(false);
+    }
+  };
+
+  const stopRecording = () => {
+    if (capTimer.current !== null) {
+      clearTimeout(capTimer.current);
+      capTimer.current = null;
+    }
+    const rec = recorder.current;
+    if (rec !== null && rec.state !== "inactive") rec.stop();
+  };
+
+  const startRecording = async () => {
+    if (recording || transcribing || voiceBusy) return;
+    setVoiceError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const rec = new MediaRecorder(stream);
+      chunks.current = [];
+      rec.ondataavailable = (event) => { if (event.data.size > 0) chunks.current.push(event.data); };
+      rec.onstop = () => {
+        const seconds = Math.max(0.1, (Date.now() - startedAt.current) / 1000);
+        for (const track of stream.getTracks()) track.stop();
+        recorder.current = null;
+        setRecording(false);
+        const blob = new Blob(chunks.current, { type: rec.mimeType || "audio/webm" });
+        chunks.current = [];
+        if (blob.size === 0) {
+          setVoiceError("No audio was recorded. Hold the button and speak, then try again");
+          return;
+        }
+        void transcribe(blob, seconds);
+      };
+      recorder.current = rec;
+      startedAt.current = Date.now();
+      rec.start();
+      setRecording(true);
+      // Sarvam's REST speech-to-text takes up to 30 seconds; stop the recorder at the limit.
+      capTimer.current = setTimeout(() => stopRecording(), 30_000);
+    } catch (err) {
+      setRecording(false);
+      setVoiceError("Microphone unavailable: " + (err instanceof Error ? err.message : String(err)) + ". You can still type.");
+    }
+  };
+
   // Take focus back once a prompt card closes, but never steal it from one.
   useEffect(() => { if (!state.question) input.current?.focus(); }, [state.question === null]);
   // A starter or a completion: fill the box and leave the caret at its end, ready to send.
@@ -200,6 +354,14 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
       : attachments.every((a) => a.kind === "pasted")
         ? attachments.length === 1 ? "See the attached image." : "See the attached images."
         : attachments.length === 1 ? "See the attached file." : "See the attached files.";
+    if (voiceOn && !message.startsWith("/") && attachments.length === 0) {
+      history.push(message);
+      recall.current = null;
+      setVoiceError(null);
+      setAmbiguity(null);
+      void prepareVoice(message);
+      return;
+    }
     send({
       type: "submit",
       text: message,
@@ -301,12 +463,55 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
             {held && <span className="text-muted-foreground text-xs">Attachments can be sent when this task finishes.</span>}
           </div>
         )}
-        <Textarea onPaste={onPaste} ref={input} rows={1} value={text} placeholder={state.busy ? "Add a follow-up. It runs after this task." : "Describe a task, or type / for commands, @ for files"} aria-label="Message"
+        {(recording || transcribing || voiceBusy) && (
+          <div className="text-muted-foreground flex items-center gap-2 px-2 pt-1 pb-1 text-xs">
+            <LoaderCircle className="text-brand size-3.5 animate-spin" />
+            {recording ? "Listening… release to transcribe (up to 30 s)" : transcribing ? "Transcribing…" : "Preparing the plan…"}
+          </div>
+        )}
+        {voiceError !== null && <div className="text-destructive px-2 pt-1 pb-1 text-xs whitespace-pre-wrap">{voiceError}</div>}
+        {ambiguity !== null && (
+          <div className="bg-muted/40 mx-2 mb-1 rounded-lg border p-2 text-xs">
+            <div className="mb-1.5">Which repo term did you mean by “{ambiguity.phrase}”?</div>
+            <div className="flex flex-wrap gap-1.5">
+              {ambiguity.candidates.map((candidate) => (
+                <Button key={candidate.term} size="sm" variant="outline" className="h-7 font-mono text-xs" onClick={() => pickCandidate(candidate.term)}>
+                  {candidate.term}
+                </Button>
+              ))}
+              <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setAmbiguity(null)}>Keep my words</Button>
+            </div>
+          </div>
+        )}
+        <Textarea onPaste={onPaste} ref={input} rows={1} value={text} placeholder={state.busy ? "Add a follow-up. It runs after this task." : voiceOn ? "Speak or type in your language, then confirm the plan" : "Describe a task, or type / for commands, @ for files"} aria-label="Message"
           className="max-h-52 min-h-10 resize-none border-0 bg-transparent px-2 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
           onChange={(e) => edit(e.target.value, e.target.selectionStart)} onSelect={(e) => setCaret(e.currentTarget.selectionStart)} onKeyDown={onKeyDown} />
         <div className="flex items-center gap-1.5">
           <Button variant="ghost" size="icon" className="text-muted-foreground size-7" title="Attach files" aria-label="Attach files"
             onClick={() => void pickFiles()}><Paperclip /></Button>
+          <Select value={lang} onValueChange={(value) => { setLang(value); void request("saveVoiceSettings", { lang: value }).catch(() => {}); }}>
+            <SelectTrigger size="sm" aria-label="Voice language" title="Voice language" className="text-muted-foreground h-7 border-0 bg-transparent text-xs shadow-none dark:bg-transparent">
+              <span>{lang === "mr-IN" ? "मराठी" : lang === "hi-IN" ? "हिन्दी" : "English"}</span>
+            </SelectTrigger>
+            <SelectContent position="popper" side="top">
+              <SelectItem value="hi-IN">हिन्दी</SelectItem>
+              <SelectItem value="mr-IN">मराठी</SelectItem>
+              <SelectItem value="en-IN">English</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button variant={voiceOn ? "secondary" : "ghost"} size="sm" className={cn("text-muted-foreground h-7 gap-1 px-2 text-xs", voiceOn && "text-foreground")}
+            title="Learn mode: speak or type, confirm the plan, then get an explanation and teach mode" aria-label="Toggle learn mode" aria-pressed={voiceOn}
+            onClick={() => { const next = !voiceOn; setVoiceOn(next); try { localStorage.setItem("voiceOn", next ? "1" : "0"); } catch {} }}>
+            <GraduationCap className="size-3.5" />Learn
+          </Button>
+          <Button variant={recording ? "default" : "ghost"} size="icon" className={cn("text-muted-foreground size-7", recording && "text-primary-foreground")}
+            title={recording ? "Release to transcribe" : "Hold to talk"} aria-label="Hold to talk" disabled={transcribing || voiceBusy}
+            onPointerDown={(e) => { e.preventDefault(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch {} void startRecording(); }}
+            onPointerUp={() => stopRecording()}
+            onPointerCancel={() => stopRecording()}
+            onLostPointerCapture={() => { if (recording) stopRecording(); }}>
+            {transcribing ? <LoaderCircle className="animate-spin" /> : <Mic />}
+          </Button>
           {/* Stepping never lands on Auto, which skips approvals. */}
           <Stepper ids={Object.keys(MODES).filter((id) => id !== "auto")} value={state.mode} onChange={setMode}>
           <Select value={state.mode} onValueChange={setMode}>

@@ -435,9 +435,10 @@ export function App() {
   // Keep the diff current: when the panel opens, the session changes, and after each task.
   useEffect(() => { if (review && !state.busy && !state.loading) refresh(); }, [review, activeKey, activeLive, state.busy, state.loading]);
   useEffect(() => { stick.current = true; setAway(false); }, [activeKey]);
+  // Settings shares this scroll pane: leave it alone there, and follow the chat again on return.
   useLayoutEffect(() => {
-    if (stick.current) scroll.current?.scrollTo({ top: scroll.current.scrollHeight });
-  }, [activeKey, state.items, state.question]);
+    if (stick.current && !settingsOpen) scroll.current?.scrollTo({ top: scroll.current.scrollHeight });
+  }, [activeKey, state.items, state.question, settingsOpen]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -499,7 +500,7 @@ export function App() {
             )}
           </header>
           <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto px-5"
-            onScroll={(e) => { const v = e.currentTarget; stick.current = v.scrollHeight - v.scrollTop - v.clientHeight < 60; setAway(!stick.current); }}>
+            onScroll={(e) => { if (settingsOpen) return; const v = e.currentTarget; stick.current = v.scrollHeight - v.scrollTop - v.clientHeight < 60; setAway(!stick.current); }}>
             {settingsOpen ? (
               <SettingsView
                 onClose={() => setSettingsOpen(false)}
@@ -544,7 +545,15 @@ export function App() {
                 </div>
               </motion.div>
             ) : (
-              <div key={activeKey ?? 0} className="mx-auto flex max-w-3xl flex-col gap-3 py-6">{state.items.map((item) => <TimelineItem key={item.id} item={item} />)}</div>
+              <div key={activeKey ?? 0} className="mx-auto flex max-w-3xl flex-col gap-3 py-6">{state.items.map((item) => (
+                <TimelineItem
+                  key={item.id}
+                  item={item}
+                  request={bridgeRequest}
+                  onVoiceCorrect={(value) => setCompletion({ line: value })}
+                  onClosePlan={(planId) => { if (activeKey !== null) dispatch({ type: "bridge", key: activeKey, event: { type: "voicePlanClosed", planId } }); }}
+                />
+              ))}</div>
             )}
           </div>
           {active && !settingsOpen && <div className="relative mx-auto w-full max-w-3xl shrink-0 px-4 pb-4">
@@ -567,6 +576,18 @@ export function App() {
               suggestions={active?.suggestions}
               send={send}
               command={command}
+              request={bridgeRequest}
+              onVoicePlan={(plan) => {
+                if (activeKey === null) return;
+                const event: BridgeEvent = {
+                  type: "voicePlan",
+                  id: plan.id,
+                  lang: plan.lang,
+                  intent: plan.intent,
+                  text: plan.text,
+                };
+                dispatch({ type: "bridge", key: activeKey, event });
+              }}
             />
           </div>}
           {settingsOpen && state.question && (

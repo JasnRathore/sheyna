@@ -5,6 +5,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { VoicePlanCard, VoiceResultCard, type VoiceRequest } from "@/components/voice";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { fileName } from "@/bridge";
 import { cn } from "@/lib/utils";
@@ -146,7 +147,13 @@ function Skills({ skills }: { skills: SkillEntry[] }) {
   );
 }
 
-function Entry({ item }: { item: Item }) {
+type VoiceTimelineProps = {
+  request: VoiceRequest;
+  onVoiceCorrect: (text: string) => void;
+  onClosePlan: (planId: string) => void;
+};
+
+function Entry({ item, request, onVoiceCorrect, onClosePlan }: { item: Item } & VoiceTimelineProps) {
   switch (item.kind) {
     case "user":
       return (
@@ -186,11 +193,15 @@ function Entry({ item }: { item: Item }) {
       return <Skills skills={item.skills} />;
     case "step":
       return <Step rows={item.rows} done={item.done} />;
+    case "voicePlan":
+      return <VoicePlanCard item={item} request={request} onClose={onClosePlan} onCorrect={onVoiceCorrect} />;
+    case "voiceResult":
+      return <VoiceResultCard item={item} request={request} />;
   }
 }
 
-export const TimelineItem = memo(({ item }: { item: Item }) => (
+export const TimelineItem = memo(({ item, request, onVoiceCorrect, onClosePlan }: { item: Item } & VoiceTimelineProps) => (
   <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, ease: "easeOut" }}>
-    <Entry item={item} />
+    <Entry item={item} request={request} onVoiceCorrect={onVoiceCorrect} onClosePlan={onClosePlan} />
   </motion.div>
 ));
