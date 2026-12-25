@@ -4,10 +4,12 @@ import {
   Check,
   Copy,
   Download,
+  EyeOff,
   FolderOpen,
   FolderPlus,
   HardDrive,
   KeyRound,
+  Plus,
   Power,
   RefreshCw,
   RotateCcw,
@@ -15,11 +17,16 @@ import {
   Square,
   Trash2,
   Upload,
+  type LucideIcon,
 } from "lucide-react";
+import { motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { AddProvider } from "@/components/add-provider";
-import { Badge } from "@/components/ui/badge";
+import { ProjectIcon } from "@/components/project-icon";
+import { SessionIcon } from "@/components/session-icon";
+import { Empty, Field, Group, Notice, Page, Row, Status, Tag, ToggleRow } from "@/components/settings-ui";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import {
   folderKey,
   folderName,
@@ -147,44 +154,14 @@ export type SettingsViewProps = {
   request: <T>(method: string, params?: Record<string, unknown>) => Promise<T>;
 };
 
-function ToggleRow({
-  label,
-  description,
-  checked,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  description: string;
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (next: boolean) => void;
-}) {
-  return (
-    <label className={cn("bg-card flex items-center justify-between gap-4 rounded-lg border px-4 py-3", disabled && "opacity-60")}>
-      <div className="min-w-0">
-        <div className="text-sm font-medium">{label}</div>
-        <div className="text-muted-foreground text-xs">{description}</div>
-      </div>
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-        className="accent-brand size-4 shrink-0 cursor-pointer"
-      />
-    </label>
-  );
-}
-
-const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
-  { id: "startup", label: "Startup", icon: <Power className="size-3.5" /> },
-  { id: "sessions", label: "Sessions", icon: <Archive className="size-3.5" /> },
-  { id: "providers", label: "Providers", icon: <KeyRound className="size-3.5" /> },
-  { id: "projects", label: "Projects", icon: <FolderOpen className="size-3.5" /> },
-  { id: "paths", label: "Paths", icon: <HardDrive className="size-3.5" /> },
-  { id: "transfer", label: "Import / Export", icon: <ArrowLeftRight className="size-3.5" /> },
-  { id: "update", label: "Updates", icon: <RefreshCw className="size-3.5" /> },
+const TABS: { id: Tab; label: string; icon: LucideIcon }[] = [
+  { id: "startup", label: "Startup", icon: Power },
+  { id: "sessions", label: "Sessions", icon: Archive },
+  { id: "providers", label: "Providers", icon: KeyRound },
+  { id: "projects", label: "Projects", icon: FolderOpen },
+  { id: "paths", label: "Paths", icon: HardDrive },
+  { id: "transfer", label: "Import / Export", icon: ArrowLeftRight },
+  { id: "update", label: "Updates", icon: RefreshCw },
 ];
 
 export function SettingsView({
@@ -222,6 +199,7 @@ export function SettingsView({
   const [providerProfiles, setProviderProfiles] = useState<Record<string, ProviderProfile>>({});
   /** The model in use: the last used default, or the one this session picked. */
   const selectedModel = model;
+  const rootRef = useRef<HTMLDivElement>(null);
 
   // Startup state
   const [launchOnBoot, setLaunchOnBoot] = useState(false);
@@ -311,6 +289,11 @@ export function SettingsView({
   useEffect(() => {
     if (tab === "paths" && !pathsLoaded) void loadPaths();
   }, [tab, pathsLoaded]);
+
+  // Each section starts at its top; the pane that scrolls belongs to the app shell.
+  useEffect(() => {
+    rootRef.current?.parentElement?.scrollTo({ top: 0 });
+  }, [tab]);
 
   // Providers are checked only when the person asks (Check all or a row's check button).
 
@@ -886,886 +869,589 @@ export function SettingsView({
 
   const daemonSessions = daemonList?.sessions ?? [];
 
+  const settledHint = `${activeSessionCount} active · ${settledSessionCount} settled`;
+  const versionLine = updateChecking
+    ? "Checking for updates…"
+    : updateInfo === null
+      ? "Not checked yet."
+      : updateInfo.error !== undefined
+        ? "Could not check for updates."
+        : !updateInfo.configured
+          ? "Set an update source below to check for updates."
+          : updateInfo.updateAvailable
+            ? `Version ${updateInfo.latestVersion} is available.`
+            : "sheyna is up to date.";
+  const closeKeyForm = () => {
+    setEditingKeyFor(null);
+    setKeyDraft("");
+    setKeyLabelDraft("");
+  };
+
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 py-5">
-      <div className="bg-muted/50 flex gap-1 rounded-lg border p-1">
-        {TABS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setTab(item.id)}
-            className={cn(
-              "flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-2 text-xs font-medium transition-colors",
-              tab === item.id ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {item.icon}
-            <span className="truncate">{item.label}</span>
-          </button>
-        ))}
-      </div>
+    <div ref={rootRef} className="@container mx-auto w-full max-w-3xl">
+      <div className="flex flex-col gap-4 py-4 @2xl:flex-row @2xl:items-start @2xl:gap-8 @2xl:py-6">
+        <nav aria-label="Settings sections" className="flex shrink-0 gap-0.5 overflow-x-auto @2xl:sticky @2xl:top-6 @2xl:w-40 @2xl:flex-col">
+          {TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={tab === item.id ? "page" : undefined}
+              onClick={() => setTab(item.id)}
+              className={cn(
+                "focus-visible:ring-ring/50 relative flex shrink-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset",
+                tab === item.id ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {tab === item.id && <motion.span layoutId="active-setting" className="bg-accent absolute inset-0 rounded-md" transition={{ type: "spring", stiffness: 500, damping: 40 }} />}
+              <item.icon className="relative size-4" />
+              <span className="relative whitespace-nowrap">{item.label}</span>
+            </button>
+          ))}
+        </nav>
 
-      {tab === "startup" && (
-        <div className="flex flex-col gap-3">
-          <ToggleRow
-            label="Launch sheyna at startup"
-            description="Start sheyna automatically when you sign in to Windows."
-            checked={launchOnBoot}
-            disabled={startupBusy}
-            onChange={(next) => void toggleLaunchOnBoot(next)}
-          />
-          <ToggleRow
-            label="Start minimized to tray"
-            description="Hide the window to the system tray when sheyna opens."
-            checked={startMinimized}
-            onChange={setStartMinimized}
-          />
-          <ToggleRow
-            label="Reopen last project"
-            description="Remember the last folder you opened across restarts."
-            checked={reopenLast}
-            onChange={setReopenLast}
-          />
-          {startupError && <p className="text-destructive text-xs">{startupError}</p>}
+        <div className="min-w-0 flex-1">
+          {tab === "startup" && (
+            <Page title="Startup" description="How sheyna opens and what keeps running.">
+              <Group>
+                <ToggleRow label="Launch sheyna at startup" description="Start automatically when you sign in to Windows."
+                  checked={launchOnBoot} disabled={startupBusy} onChange={(next) => void toggleLaunchOnBoot(next)} />
+                <ToggleRow label="Start minimized to tray" description="Hide the window to the system tray when sheyna opens."
+                  checked={startMinimized} onChange={setStartMinimized} />
+                <ToggleRow label="Reopen last project" description="Remember the last folder you opened across restarts."
+                  checked={reopenLast} onChange={setReopenLast} />
+              </Group>
+              {startupError && <Notice notice={{ level: "error", text: startupError }} />}
 
-          <div className="bg-card mt-1 flex flex-col gap-2.5 rounded-lg border p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <div className="text-sm font-medium">Background daemon sessions</div>
-                <div className="text-muted-foreground text-xs">
-                  {daemonList === null
-                    ? "Status unavailable"
-                    : daemonSessions.length === 0
-                      ? daemonList.daemon
-                        ? "Daemon running · 0 active sessions"
-                        : "No background daemon running"
-                      : `${daemonSessions.length} active background ${daemonSessions.length === 1 ? "session" : "sessions"}`}
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Button variant="ghost" size="icon" className="size-7" title="Refresh status" disabled={daemonLoading} onClick={() => void loadDaemon()}>
-                  <RefreshCw className={cn("size-3.5", daemonLoading && "animate-spin")} />
-                </Button>
-                <Button variant="outline" size="sm" disabled={daemonLoading || daemonSessions.length === 0} onClick={() => void stopAllDaemon()}>
-                  <Square className="size-3 fill-current" />
-                  Stop all
-                </Button>
-              </div>
-            </div>
-            {daemonSessions.length > 0 && (
-              <div className="flex flex-col gap-1.5 border-t pt-2.5">
-                {daemonSessions.map((s) => (
-                  <div key={s.id} className="flex items-center justify-between gap-2 text-xs">
-                    <span className="truncate">{s.title || folderName(s.cwd)}</span>
-                    <Badge variant="secondary" className="shrink-0 text-[10px]">
-                      {s.busy ? "busy" : s.pending === "question" || s.pending === "pick" ? "waiting" : "idle"}
-                    </Badge>
+              <Group
+                title="Background sessions"
+                action={
+                  <div className="flex items-center gap-1">
+                    <Button variant="ghost" size="icon" className="size-7" title="Refresh status" aria-label="Refresh status" disabled={daemonLoading} onClick={() => void loadDaemon()}>
+                      <RefreshCw className={cn("size-3.5", daemonLoading && "animate-spin")} />
+                    </Button>
+                    {daemonSessions.length > 0 && (
+                      <Button variant="ghost" size="xs" disabled={daemonLoading} onClick={() => void stopAllDaemon()}>
+                        <Square className="fill-current" />
+                        Stop all
+                      </Button>
+                    )}
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+                }
+              >
+                {daemonSessions.length === 0 ? (
+                  <Empty>
+                    {daemonList === null ? (daemonLoading ? "Checking the daemon…" : "Status unavailable.") : daemonList.daemon ? "The daemon is running with no active sessions." : "No background daemon is running."}
+                  </Empty>
+                ) : (
+                  daemonSessions.map((s) => {
+                    const waiting = s.pending === "question" || s.pending === "pick";
+                    return (
+                      <Row key={s.id} icon={<SessionIcon id={s.id} className="size-5 shrink-0" />} title={s.title || folderName(s.cwd)}
+                        control={<Status tone={s.busy ? "busy" : waiting ? "warn" : "idle"}>{s.busy ? "Busy" : waiting ? "Waiting" : "Idle"}</Status>} />
+                    );
+                  })
+                )}
+              </Group>
+            </Page>
+          )}
 
-      {tab === "sessions" && (
-        <div className="flex flex-col gap-4">
-          <div className="bg-card flex flex-col gap-3 rounded-lg border p-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="text-sm font-medium">Settling threads</div>
-                <div className="text-muted-foreground text-xs">
-                  Settle a thread from the sidebar to tuck it into the Settled section. Threads can also settle automatically after a period of inactivity.
-                </div>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Badge variant="secondary" className="text-[10px]">{activeSessionCount} active</Badge>
-                <Badge variant="secondary" className="text-[10px]">{settledSessionCount} settled</Badge>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-end gap-2">
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="text-muted-foreground">Auto-settle after inactivity (days)</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={3650}
-                  step={1}
-                  value={autoSettleDaysInput}
-                  disabled={!sessionSettingsLoaded || sessionSettingsBusy}
-                  onChange={(e) => {
-                    setAutoSettleDaysInput(e.target.value);
-                    setSessionSettingsNotice(null);
-                  }}
-                  aria-label="Auto-settle after days of inactivity"
-                  className="bg-background border-input focus-visible:border-ring focus-visible:ring-ring/50 w-28 rounded-md border px-2.5 py-1.5 text-xs outline-none focus-visible:ring-2 disabled:opacity-60"
-                />
-              </label>
-              <Button size="sm" disabled={!sessionSettingsLoaded || sessionSettingsBusy} onClick={() => void saveAutoSettle()}>
-                {sessionSettingsBusy ? "Saving." : "Save"}
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={!sessionSettingsLoaded || sessionSettingsBusy}
-                onClick={() => {
-                  setAutoSettleDaysInput("7");
-                  setSessionSettingsNotice(null);
-                }}
-              >
-                Default (7 days)
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={!sessionSettingsLoaded || sessionSettingsBusy}
-                onClick={() => {
-                  setAutoSettleDaysInput("0");
-                  setSessionSettingsNotice(null);
-                }}
-              >
-                Off (0)
-              </Button>
-            </div>
-            <p className="text-muted-foreground text-[11px]">
-              The default is 7 days. Set 0 to turn auto-settling off. Use the archive button on a thread in the sidebar to settle it manually. Opening a
-              settled thread to continue it unsettles it automatically.
-            </p>
-            {sessionSettingsNotice && (
-              <p className={cn("text-xs", sessionSettingsNotice.level === "error" ? "text-destructive" : "text-muted-foreground")}>
-                {sessionSettingsNotice.text}
+          {tab === "sessions" && (
+            <Page title="Sessions" description={settledHint}>
+              <Group>
+                <Row
+                  title="Auto-settle after inactivity"
+                  description="Days before an idle thread moves to Settled. 0 turns this off."
+                  control={
+                    <>
+                      <Field type="number" min={0} max={3650} step={1} className="w-20" aria-label="Auto-settle after days of inactivity"
+                        value={autoSettleDaysInput} disabled={!sessionSettingsLoaded || sessionSettingsBusy}
+                        onChange={(e) => { setAutoSettleDaysInput(e.target.value); setSessionSettingsNotice(null); }}
+                        onEnter={() => void saveAutoSettle()} />
+                      <Button size="sm" disabled={!sessionSettingsLoaded || sessionSettingsBusy} onClick={() => void saveAutoSettle()}>
+                        {sessionSettingsBusy ? "Saving…" : "Save"}
+                      </Button>
+                    </>
+                  }
+                >
+                  <div className="flex flex-wrap gap-1">
+                    {[["7", "Default (7 days)"], ["0", "Off"]].map(([value, label]) => (
+                      <Button key={value} variant={autoSettleDaysInput === value ? "secondary" : "ghost"} size="xs" aria-pressed={autoSettleDaysInput === value}
+                        disabled={!sessionSettingsLoaded || sessionSettingsBusy}
+                        onClick={() => { setAutoSettleDaysInput(value); setSessionSettingsNotice(null); }}>
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
+                </Row>
+              </Group>
+              <Notice notice={sessionSettingsNotice} />
+              <p className="text-muted-foreground px-1 text-xs">
+                You can also settle a thread with its archive button in the sidebar. Opening a settled thread to continue it unsettles it.
               </p>
-            )}
-          </div>
-        </div>
-      )}
-
-      {tab === "providers" && (
-        <div className="flex flex-col gap-3">
-          <div className="bg-card flex flex-wrap items-start justify-between gap-3 rounded-lg border p-4">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-medium">
-                  {selectedModel ? `Selected model: ${activeProvider ? activeProvider + " / " : ""}${selectedModel}` : "No model selected"}
-                </span>
-                {providerKind && <Badge variant="secondary" className="text-[10px]">{kindLabel(providerKind)}</Badge>}
-              </div>
-              <div className="text-muted-foreground mt-0.5 truncate text-[11px]" title={baseUrl}>
-                {baseUrl || "Using the default endpoint."}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
-              <KeyRound className="size-3.5" />
-              Add provider
-            </Button>
-            <Button variant="outline" size="sm" disabled={checkingAll || providers.length === 0} onClick={() => void handleCheckProviders()}>
-              <ShieldCheck className={cn("size-3.5", checkingAll && "animate-pulse")} />
-              {checkingAll ? "Checking…" : "Check all"}
-            </Button>
-          </div>
-
-          {activeProvider === "" && (
-            <p className="text-muted-foreground text-xs">
-              This session is using environment credentials or an unsaved provider. Add a named provider to keep it.
-            </p>
+            </Page>
           )}
 
-          {providerNotice && (
-            <p className={cn("text-xs", providerNotice.level === "error" ? "text-destructive" : "text-muted-foreground")}>
-              {providerNotice.text}
-            </p>
-          )}
-
-          <div className="flex flex-col gap-2">
-            {providers.length === 0 && <p className="text-muted-foreground text-xs">No provider profiles saved yet.</p>}
-            {providers.map((name) => {
-              const isCurrent = name === activeProvider;
-              const confirming = confirmRemove === name;
-              const check = checks[name];
-              const profile = providerProfiles[name];
-              const checking = checkingAll || Boolean(checkingOne[name]);
-              const updating = Boolean(keyBusy[name]);
-              const isEditingKey = editingKeyFor === name;
-              const kind = profile?.kind ?? check?.kind ?? (isCurrent ? providerKind : undefined);
-              const url = profile?.baseUrl ?? check?.baseUrl ?? (isCurrent ? baseUrl : "");
-              const summaryParts = [kindLabel(kind), url].filter(Boolean);
-              const keys = profile?.keys ?? [];
-              const activeKey = keys.find((k) => k.id === profile?.activeKeyId) ?? keys[0];
-              if (keys.length > 0) summaryParts.push(`${keys.length} ${keys.length === 1 ? "key" : "keys"}, using ${activeKey?.id ?? "default"}`);
-              const summary = summaryParts.join(" · ");
-              const error = check && check.status !== "valid" ? check.error ?? (check.status === "missing" ? "No API key saved." : "Check failed.") : null;
-              return (
-                <div key={name} className="bg-card flex flex-col gap-2.5 rounded-lg border px-4 py-2.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-sm font-medium">{name}</span>
-                        {isCurrent && <Badge variant="secondary" className="text-[10px]">in use</Badge>}
-                        {check?.status === "valid" && (
-                          <Badge variant="outline" className="border-add/40 text-add text-[10px]">
-                            valid{typeof check.modelCount === "number" ? ` · ${check.modelCount} ${check.modelCount === 1 ? "model" : "models"}` : ""}
-                          </Badge>
-                        )}
-                        {check?.status === "invalid" && (
-                          <Badge variant="destructive" className="text-[10px]">invalid</Badge>
-                        )}
-                        {check?.status === "missing" && (
-                          <Badge variant="outline" className="text-muted-foreground text-[10px]">missing key</Badge>
-                        )}
-                        {check?.status === "error" && (
-                          <Badge variant="outline" className="text-muted-foreground text-[10px]">error</Badge>
-                        )}
-                      </div>
-                      {(summary || error) && (
-                        <div className={cn("mt-0.5 text-[11px]", error ? "text-destructive" : "text-muted-foreground")} title={error ?? summary}>
-                          {error && <span className="block truncate">{error}</span>}
-                          {summary && <span className={cn("block truncate", error && "text-muted-foreground")}>{summary}</span>}
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {confirming ? (
+          {tab === "providers" && (
+            <Page
+              title="Providers"
+              description={selectedModel ? <>Current model: <span className="text-foreground font-mono text-xs break-all">{activeProvider ? activeProvider + " / " : ""}{selectedModel}</span></> : "No model selected."}
+              action={
+                <>
+                  <Button variant="ghost" size="sm" disabled={checkingAll || providers.length === 0} onClick={() => void handleCheckProviders()}>
+                    <ShieldCheck className={cn("size-3.5", checkingAll && "animate-pulse")} />
+                    {checkingAll ? "Checking…" : "Check all"}
+                  </Button>
+                  <Button size="sm" onClick={() => setAdding(true)}>
+                    <Plus className="size-3.5" />
+                    Add provider
+                  </Button>
+                </>
+              }
+            >
+              {activeProvider === "" && (
+                <p className="text-muted-foreground px-1 text-xs">
+                  This session is using environment credentials or an unsaved provider
+                  {providerKind ? ` (${kindLabel(providerKind)})` : ""} at {baseUrl || "the default endpoint"}. Add a named provider to keep it.
+                </p>
+              )}
+              <Group>
+                {providers.length === 0 && <Empty>No provider profiles saved yet.</Empty>}
+                {providers.map((name) => {
+                  const isCurrent = name === activeProvider;
+                  const confirming = confirmRemove === name;
+                  const check = checks[name];
+                  const profile = providerProfiles[name];
+                  const checking = checkingAll || Boolean(checkingOne[name]);
+                  const updating = Boolean(keyBusy[name]);
+                  const isEditingKey = editingKeyFor === name;
+                  const kind = profile?.kind ?? check?.kind ?? (isCurrent ? providerKind : undefined);
+                  const url = profile?.baseUrl ?? check?.baseUrl ?? (isCurrent ? baseUrl : "");
+                  const keys = profile?.keys ?? [];
+                  const activeKey = keys.find((k) => k.id === profile?.activeKeyId) ?? keys[0];
+                  const summary = [kindLabel(kind), url].filter(Boolean).join(" · ");
+                  const error = check && check.status !== "valid" ? check.error ?? (check.status === "missing" ? "No API key saved." : "Check failed.") : null;
+                  return (
+                    <Row
+                      key={name}
+                      title={name}
+                      meta={
                         <>
-                          <Button variant="ghost" size="sm" onClick={() => setConfirmRemove(null)}>Cancel</Button>
-                          <Button variant="destructive" size="sm" onClick={() => void handleRemoveProvider(name)}>Remove</Button>
+                          {isCurrent && <Tag>In use</Tag>}
+                          {checking ? <Status tone="busy">Checking</Status> : check && (
+                            <Status tone={check.status === "valid" ? "ok" : check.status === "missing" ? "warn" : "error"}>
+                              {check.status === "valid"
+                                ? `Valid${typeof check.modelCount === "number" ? `, ${check.modelCount} ${check.modelCount === 1 ? "model" : "models"}` : ""}`
+                                : check.status === "missing" ? "Missing key" : check.status === "invalid" ? "Invalid" : "Error"}
+                            </Status>
+                          )}
                         </>
+                      }
+                      description={(summary || error) && (
+                        <>
+                          {summary && <span className="block truncate" title={summary}>{summary}</span>}
+                          {error && <span className="text-destructive block">{error}</span>}
+                        </>
+                      )}
+                      control={confirming ? (
+                        <div className="flex items-center gap-1.5" role="group" aria-label={"Remove " + name + "?"}
+                          onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setConfirmRemove(null); } }}>
+                          <span className="text-xs">Remove provider?</span>
+                          <Button autoFocus variant="ghost" size="sm" onClick={() => setConfirmRemove(null)}>Keep</Button>
+                          <Button variant="destructive" size="sm" onClick={() => void handleRemoveProvider(name)}>Remove</Button>
+                        </div>
                       ) : (
                         <>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-7"
-                            title={"Check " + name}
-                            disabled={checking || updating}
-                            onClick={() => void handleCheckProviders(name)}
-                          >
+                          <Button variant="ghost" size="icon" className="size-7" title={"Check " + name} aria-label={"Check " + name}
+                            disabled={checking || updating} onClick={() => void handleCheckProviders(name)}>
                             <RefreshCw className={cn("size-3.5", checking && "animate-spin")} />
                           </Button>
-                          <Button
-                            variant={isEditingKey ? "secondary" : "outline"}
-                            size="sm"
-                            disabled={updating}
-                            onClick={() => {
-                              if (isEditingKey) {
-                                setEditingKeyFor(null);
-                                setKeyDraft("");
-                                setKeyLabelDraft("");
-                              } else {
-                                setEditingKeyFor(name);
-                                setKeyDraft("");
-                                setKeyLabelDraft("");
-                              }
-                            }}
-                          >
+                          <Button variant={isEditingKey ? "secondary" : "ghost"} size="sm" disabled={updating} aria-expanded={isEditingKey}
+                            onClick={() => { closeKeyForm(); if (!isEditingKey) setEditingKeyFor(name); }}>
                             <KeyRound className="size-3.5" />
                             {isEditingKey ? "Cancel" : "Add key"}
                           </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="text-muted-foreground hover:text-destructive size-7"
-                            title={"Remove " + name}
-                            disabled={updating}
-                            onClick={() => setConfirmRemove(name)}
-                          >
+                          <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-destructive size-7" title={"Remove " + name} aria-label={"Remove " + name}
+                            disabled={updating} onClick={() => setConfirmRemove(name)}>
                             <Trash2 className="size-3.5" />
                           </Button>
                         </>
                       )}
-                    </div>
-                  </div>
+                    >
+                      {keys.length > 0 && (
+                        <ul aria-label={"API keys for " + name} className="border-border flex flex-col border-l pl-3">
+                          {keys.map((key) => {
+                            const active = key.id === (activeKey?.id ?? "default");
+                            const keyCheck = check?.keys?.find((k) => k.keyId === key.id);
+                            return (
+                              <li key={key.id} className="flex min-h-7 items-center gap-2 text-xs">
+                                <span className="truncate font-mono">{key.id}</span>
+                                {key.label && <span className="text-muted-foreground truncate">{key.label}</span>}
+                                {active && <Tag>In use</Tag>}
+                                {keyCheck?.status === "valid" && <Status tone="ok">Valid</Status>}
+                                {keyCheck?.status === "invalid" && <Status tone="error">Invalid</Status>}
+                                <span className="flex-1" />
+                                {!active && (
+                                  <Button variant="ghost" size="xs" disabled={updating} onClick={() => void handleSetActiveProviderKey(name, key.id)}>
+                                    Use
+                                  </Button>
+                                )}
+                                {keys.length > 1 && (
+                                  <Button variant="ghost" size="icon-xs" className="text-muted-foreground hover:text-destructive" title={"Remove key " + key.id} aria-label={"Remove key " + key.id}
+                                    disabled={updating} onClick={() => void handleRemoveProviderKey(name, key.id)}>
+                                    <Trash2 />
+                                  </Button>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
 
-                  {keys.length > 0 && (
-                    <div className="flex flex-col gap-1 border-t pt-2">
-                      {keys.map((key) => {
-                        const active = key.id === (activeKey?.id ?? "default");
-                        const keyCheck = check?.keys?.find((k) => k.keyId === key.id);
-                        return (
-                          <div key={key.id} className="flex items-center gap-2 text-xs">
-                            <span className="truncate font-mono">{key.id}</span>
-                            {key.label && <span className="text-muted-foreground truncate">{key.label}</span>}
-                            {active && <Badge variant="secondary" className="text-[10px]">in use</Badge>}
-                            {keyCheck?.status === "valid" && <Badge variant="outline" className="border-add/40 text-add text-[10px]">valid</Badge>}
-                            {keyCheck?.status === "invalid" && <Badge variant="destructive" className="text-[10px]">invalid</Badge>}
-                            <span className="flex-1" />
-                            {!active && (
-                              <Button variant="ghost" size="sm" disabled={updating} onClick={() => void handleSetActiveProviderKey(name, key.id)}>
-                                Use
-                              </Button>
-                            )}
-                            {keys.length > 1 && (
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="text-muted-foreground hover:text-destructive size-6"
-                                title={"Remove key " + key.id}
-                                disabled={updating}
-                                onClick={() => void handleRemoveProviderKey(name, key.id)}
-                              >
-                                <Trash2 className="size-3" />
-                              </Button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {isEditingKey && (
-                    <div className="flex flex-col gap-2 border-t pt-2">
-                      <div className="flex items-center gap-2">
-                        <input
-                          value={keyLabelDraft}
-                          onChange={(e) => setKeyLabelDraft(e.target.value)}
-                          placeholder="Label (optional, for example work)"
-                          className="bg-background border-input focus-visible:border-ring focus-visible:ring-ring/50 min-w-0 flex-1 rounded-md border px-2.5 py-1.5 text-xs outline-none focus-visible:ring-2"
-                        />
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="password"
-                          autoFocus
-                          value={keyDraft}
-                          onChange={(e) => setKeyDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && keyDraft.trim()) void handleAddProviderKey(name, keyDraft, keyLabelDraft);
-                            if (e.key === "Escape") {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setEditingKeyFor(null);
-                              setKeyDraft("");
-                              setKeyLabelDraft("");
-                            }
-                          }}
-                          placeholder={kind === "sarvam" ? "New Sarvam API key" : "New API key"}
-                          className="bg-background border-input focus-visible:border-ring focus-visible:ring-ring/50 min-w-0 flex-1 rounded-md border px-2.5 py-1.5 font-mono text-xs outline-none focus-visible:ring-2"
-                        />
-                        <Button
-                          size="sm"
-                          disabled={updating || !keyDraft.trim()}
-                          onClick={() => void handleAddProviderKey(name, keyDraft, keyLabelDraft)}
-                        >
-                          {updating ? "Saving…" : "Save"}
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {tab === "projects" && (
-        <div className="flex flex-col gap-4">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground text-xs">Active projects in sidebar</span>
-            <Button variant="outline" size="sm" onClick={addProject}>
-              <FolderPlus className="size-3.5" />
-              Add project
-            </Button>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            {activeProjectRows.size === 0 && (
-              <p className="text-muted-foreground text-xs">No projects yet. Add a folder to get started.</p>
-            )}
-            {[...activeProjectRows].map(([key, row]) => (
-              <div key={key} className="bg-card flex items-center justify-between gap-2 rounded-lg border px-4 py-2.5">
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-medium">{folderName(row.path)}</div>
-                  <div className="text-muted-foreground truncate text-[11px]" title={row.path}>
-                    {row.path} · {row.count} {row.count === 1 ? "session" : "sessions"}
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <Button variant="outline" size="sm" onClick={() => { onClose(); newSession(row.path); }}>
-                    Open
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="text-muted-foreground hover:text-destructive size-7"
-                    title="Hide project from sidebar"
-                    onClick={() => hideProject(row.path)}
-                  >
-                    <Trash2 className="size-3.5" />
-                  </Button>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {hiddenProjectRows.length > 0 && (
-            <div className="flex flex-col gap-2 border-t pt-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground text-xs">Hidden projects ({hiddenProjectRows.length})</span>
-                <Button variant="ghost" size="sm" onClick={restoreAllProjects}>
-                  <RotateCcw className="size-3" />
-                  Restore all
-                </Button>
-              </div>
-              {hiddenProjectRows.map((row) => (
-                <div key={row.key} className="bg-card/60 flex items-center justify-between gap-2 rounded-lg border px-4 py-2.5">
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-medium">{folderName(row.path)}</div>
-                    <div className="text-muted-foreground truncate text-[11px]" title={row.path}>{row.path}</div>
-                  </div>
-                  <Button variant="outline" size="sm" onClick={() => restoreProject(row.key)}>
-                    Restore
-                  </Button>
-                </div>
-              ))}
-            </div>
+                      {isEditingKey && (
+                        <div className="flex flex-wrap gap-2"
+                          onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeKeyForm(); } }}>
+                          <Field type="password" autoFocus aria-label="New API key" className="min-w-48 flex-[2] font-mono"
+                            value={keyDraft} onChange={(e) => setKeyDraft(e.target.value)}
+                            onEnter={() => { if (keyDraft.trim() && !updating) void handleAddProviderKey(name, keyDraft, keyLabelDraft); }}
+                            placeholder={kind === "sarvam" ? "New Sarvam API key" : "New API key"} />
+                          <Field aria-label="Key label" className="min-w-32 flex-1" value={keyLabelDraft}
+                            onChange={(e) => setKeyLabelDraft(e.target.value)} placeholder="Label (optional)"
+                            onEnter={() => { if (keyDraft.trim() && !updating) void handleAddProviderKey(name, keyDraft, keyLabelDraft); }} />
+                          <Button size="sm" disabled={updating || !keyDraft.trim()} onClick={() => void handleAddProviderKey(name, keyDraft, keyLabelDraft)}>
+                            {updating ? "Saving…" : "Save key"}
+                          </Button>
+                        </div>
+                      )}
+                    </Row>
+                  );
+                })}
+              </Group>
+              <Notice notice={providerNotice} />
+            </Page>
           )}
-        </div>
-      )}
 
-      {tab === "paths" && (
-        <div className="flex flex-col gap-3">
-          {pathsInfo === null ? (
-            <div className="bg-card text-muted-foreground flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs">
-              <span>{pathsLoading ? "Loading path settings." : "Path settings are unavailable."}</span>
-              {!pathsLoading && (
-                <Button variant="outline" size="sm" onClick={() => void loadPaths()}>
-                  <RefreshCw className="size-3.5" />
-                  Retry
+          {tab === "projects" && (
+            <Page
+              title="Projects"
+              description="Folders shown in the sidebar."
+              action={
+                <Button size="sm" onClick={addProject}>
+                  <FolderPlus className="size-3.5" />
+                  Add project
+                </Button>
+              }
+            >
+              <Group>
+                {activeProjectRows.size === 0 && <Empty>No projects yet. Add a folder to get started.</Empty>}
+                {[...activeProjectRows].map(([key, row]) => (
+                  <Row
+                    key={key}
+                    icon={<ProjectIcon path={row.path} className="size-7 shrink-0" />}
+                    title={folderName(row.path)}
+                    meta={<Tag>{row.count} {row.count === 1 ? "session" : "sessions"}</Tag>}
+                    description={<span className="block truncate" title={row.path}>{row.path}</span>}
+                    control={
+                      <>
+                        <Button variant="ghost" size="sm" aria-label={"New session in " + folderName(row.path)} onClick={() => { onClose(); newSession(row.path); }}>
+                          <Plus className="size-3.5" />
+                          New session
+                        </Button>
+                        <Button variant="ghost" size="icon" className="text-muted-foreground size-7" title="Hide from sidebar" aria-label={"Hide " + folderName(row.path) + " from sidebar"}
+                          onClick={() => hideProject(row.path)}>
+                          <EyeOff className="size-3.5" />
+                        </Button>
+                      </>
+                    }
+                  />
+                ))}
+              </Group>
+
+              {hiddenProjectRows.length > 0 && (
+                <Group
+                  title={`Hidden (${hiddenProjectRows.length})`}
+                  action={
+                    <Button variant="ghost" size="xs" onClick={restoreAllProjects}>
+                      <RotateCcw />
+                      Restore all
+                    </Button>
+                  }
+                >
+                  {hiddenProjectRows.map((row) => (
+                    <Row
+                      key={row.key}
+                      icon={<ProjectIcon path={row.path} className="size-7 shrink-0 opacity-50" />}
+                      title={folderName(row.path)}
+                      description={<span className="block truncate" title={row.path}>{row.path}</span>}
+                      control={<Button variant="ghost" size="sm" onClick={() => restoreProject(row.key)}>Restore</Button>}
+                    />
+                  ))}
+                </Group>
+              )}
+            </Page>
+          )}
+
+          {tab === "paths" && (
+            <Page
+              title="Paths"
+              description="Where sheyna keeps data and what it runs."
+              action={pathsInfo && (
+                <Button variant="ghost" size="sm" disabled={pathsBusyAny} onClick={() => void loadPaths()}>
+                  <RefreshCw className={cn("size-3.5", pathsLoading && "animate-spin")} />
+                  Refresh
                 </Button>
               )}
-            </div>
-          ) : (
-            <>
-              <div className="bg-card flex flex-col gap-3 rounded-lg border p-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2 text-sm font-medium">
-                      Data folder
-                      <Badge variant="secondary" className="text-[10px]">
-                        {sourceLabel(pathsInfo.source)}
-                      </Badge>
-                    </div>
-                    <div className="text-muted-foreground text-xs">
-                      Provider profiles, sessions, history and cached config live here. Changing it copies existing files when the new folder is empty and never overwrites files already in the destination.
-                    </div>
-                  </div>
-                  <Button variant="outline" size="sm" disabled={pathsBusyAny} onClick={() => void loadPaths()}>
-                    <RefreshCw className={cn("size-3.5", pathsLoading && "animate-spin")} />
-                    Refresh
-                  </Button>
-                </div>
-                <div className="bg-muted/40 min-w-0 rounded-md border px-2.5 py-2 font-mono text-[11px] break-all">
-                  {pathsInfo.home}
-                </div>
-                {pathsInfo.overrides.home !== null && (
-                  <p className="text-muted-foreground text-[11px]">
-                    <code>SHEYNA_HOME</code> is set to <span className="font-mono">{pathsInfo.overrides.home}</span>, so the saved
-                    data folder is not used until it is unset.
-                  </p>
-                )}
-                {pathsInfo.source === "hermetic" && (
-                  <p className="text-muted-foreground text-[11px]">
-                    Test mode is active (<code>SHEYNA_TEST</code> or <code>NODE_ENV=test</code>), so a temporary data folder is
-                    used and saved folder changes are disabled.
-                  </p>
-                )}
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    value={dataPathInput}
-                    onChange={(e) => {
-                      setDataPathInput(e.target.value);
-                      setPathsNotice(null);
-                    }}
-                    placeholder="Custom data folder"
-                    aria-label="Data folder path"
-                    className="bg-background border-input focus-visible:border-ring focus-visible:ring-ring/50 min-w-48 flex-1 rounded-md border px-2.5 py-1.5 font-mono text-xs outline-none focus-visible:ring-2"
-                  />
-                  <Button variant="outline" size="sm" disabled={pathsBusyAny} onClick={() => void pickDataFolder()}>
-                    <FolderOpen className="size-3.5" />
-                    Browse
-                  </Button>
-                  <Button size="sm" disabled={pathsBusyAny} onClick={() => void saveDataPath()}>
-                    {pathsBusy === "data" ? "Saving." : "Save folder"}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={pathsBusyAny || pathsInfo.source !== "custom"}
-                    onClick={() => void resetDataPath()}
-                  >
-                    <RotateCcw className="size-3.5" />
-                    Reset
-                  </Button>
-                </div>
-                <div className="text-muted-foreground flex flex-col gap-1 text-[11px]">
-                  <span>
-                    Default: <span className="font-mono break-all">{pathsInfo.defaultHome}</span>
-                  </span>
-                  <span>
-                    Bootstrap file: <span className="font-mono break-all">{pathsInfo.locationFile}</span>
-                  </span>
-                  <span>Restart running sessions and the background daemon after moving the data folder.</span>
-                </div>
-              </div>
+            >
+              {pathsInfo === null ? (
+                <Group>
+                  <Empty>
+                    <p>{pathsLoading ? "Loading path settings…" : "Path settings are unavailable."}</p>
+                    {!pathsLoading && (
+                      <Button variant="outline" size="sm" className="mt-2" onClick={() => void loadPaths()}>Retry</Button>
+                    )}
+                  </Empty>
+                </Group>
+              ) : (
+                <>
+                  <Group>
+                    <Row
+                      title="Data folder"
+                      meta={<Tag>{sourceLabel(pathsInfo.source)}</Tag>}
+                      description="Provider profiles, sessions, history and cached config. Changing it copies existing files into an empty folder and never overwrites files already there."
+                    >
+                      <div className="flex gap-2">
+                        <Field className="flex-1 font-mono" placeholder="Custom data folder" aria-label="Data folder path" value={dataPathInput}
+                          onChange={(e) => { setDataPathInput(e.target.value); setPathsNotice(null); }}
+                          onEnter={() => { if (!pathsBusyAny) void saveDataPath(); }} />
+                        <Button variant="outline" size="sm" disabled={pathsBusyAny} onClick={() => void pickDataFolder()}>Browse</Button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button size="sm" disabled={pathsBusyAny} onClick={() => void saveDataPath()}>
+                          {pathsBusy === "data" ? "Saving…" : "Save folder"}
+                        </Button>
+                        <Button variant="ghost" size="sm" disabled={pathsBusyAny || pathsInfo.source !== "custom"} onClick={() => void resetDataPath()}>
+                          Reset to default
+                        </Button>
+                      </div>
+                      <p className="text-muted-foreground text-xs break-all">Default: <span className="font-mono">{pathsInfo.defaultHome}</span></p>
+                      <p className="text-muted-foreground text-xs">Restart running sessions and the background daemon after moving the folder.</p>
+                      {pathsInfo.overrides.home !== null && (
+                        <p className="text-warn text-xs break-all">
+                          <code>SHEYNA_HOME</code> is set to <span className="font-mono">{pathsInfo.overrides.home}</span>, so the saved folder is not used until it is unset.
+                        </p>
+                      )}
+                      {pathsInfo.source === "hermetic" && (
+                        <p className="text-warn text-xs">
+                          Test mode is active (<code>SHEYNA_TEST</code> or <code>NODE_ENV=test</code>), so a temporary folder is used and folder changes are disabled.
+                        </p>
+                      )}
+                    </Row>
+                  </Group>
 
-              <div className="bg-card flex flex-col gap-3 rounded-lg border p-4">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                    CLI executable
-                    <Badge variant="secondary" className="text-[10px]">
-                      {sourceLabel(pathsInfo.activeCliSource)}
-                    </Badge>
-                    <Badge variant="outline" className="text-[10px]">
-                      {pathsInfo.activeCliKind === "js" ? "JavaScript (uses Node)" : "native executable"}
-                    </Badge>
-                  </div>
-                  <div className="text-muted-foreground text-xs">
-                    The desktop app runs this CLI for sessions and background helpers. The bundled native executable runs directly and does not need Node.js; a JavaScript CLI runs through the Node executable below.
-                  </div>
-                </div>
-                <div className="bg-muted/40 min-w-0 rounded-md border px-2.5 py-2 font-mono text-[11px] break-all">
-                  {pathsInfo.activeCliPath}
-                </div>
-                {pathsInfo.overrides.cli !== null && (
-                  <p className="text-muted-foreground text-[11px]">
-                    <code>SHEYNA_CLI</code> is set to <span className="font-mono">{pathsInfo.overrides.cli}</span>, so the saved CLI
-                    path is not used until it is unset.
+                  {(["cli", "node"] as const).map((kind) => {
+                    const cli = kind === "cli";
+                    const value = cli ? cliPathInput : nodePathInput;
+                    const setValue = cli ? setCliPathInput : setNodePathInput;
+                    const override = cli ? pathsInfo.overrides.cli : pathsInfo.overrides.node;
+                    const saved = cli ? pathsInfo.savedCliPath : pathsInfo.savedNodePath;
+                    return (
+                      <Group key={kind}>
+                        <Row
+                          title={cli ? "CLI executable" : "Node executable"}
+                          meta={
+                            <>
+                              <Tag>{sourceLabel(cli ? pathsInfo.activeCliSource : pathsInfo.nodeSource)}</Tag>
+                              {cli && <Tag>{pathsInfo.activeCliKind === "js" ? "JavaScript (uses Node)" : "native executable"}</Tag>}
+                            </>
+                          }
+                          description={cli
+                            ? "Runs your sessions and background helpers. A JavaScript CLI runs through the Node executable below."
+                            : "Optional. Only needed when the CLI is a JavaScript file."}
+                        >
+                          <p className="text-muted-foreground text-xs break-all">
+                            Using <span className="text-foreground font-mono">{cli ? pathsInfo.activeCliPath : pathsInfo.activeNodePath}</span>
+                          </p>
+                          <div className="flex gap-2">
+                            <Field className="flex-1 font-mono" value={value}
+                              placeholder={cli ? "Path to sheyna-cli.js or sheyna.exe" : "Path to node.exe"}
+                              aria-label={cli ? "CLI script or executable path" : "Node executable path"}
+                              onChange={(e) => { setValue(e.target.value); setPathsNotice(null); }}
+                              onEnter={() => { if (!pathsBusyAny && value.trim()) void saveExecutablePath(kind); }} />
+                            <Button variant="outline" size="sm" disabled={pathsBusyAny} onClick={() => void pickExecutable(kind)}>Browse</Button>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button size="sm" disabled={pathsBusyAny || value.trim().length === 0} onClick={() => void saveExecutablePath(kind)}>
+                              {pathsBusy === kind ? "Saving…" : cli ? "Save CLI path" : "Save Node path"}
+                            </Button>
+                            <Button variant="ghost" size="sm" disabled={pathsBusyAny || saved === null} onClick={() => void resetExecutablePath(kind)}>
+                              Reset to default
+                            </Button>
+                          </div>
+                          {cli && (
+                            <p className="text-muted-foreground text-xs break-all">
+                              {pathsInfo.bundledCliPath ? <>Bundled CLI: <span className="font-mono">{pathsInfo.bundledCliPath}</span></> : "No bundled CLI found; the development build is used."}
+                            </p>
+                          )}
+                          {override !== null && (
+                            <p className="text-warn text-xs break-all">
+                              <code>{cli ? "SHEYNA_CLI" : "SHEYNA_NODE"}</code> is set to <span className="font-mono">{override}</span>, so the saved path is not used until it is unset.
+                            </p>
+                          )}
+                          {cli && pathsInfo.cliError && <p className="text-warn text-xs break-all">CLI status fallback: {pathsInfo.cliError}</p>}
+                        </Row>
+                      </Group>
+                    );
+                  })}
+
+                  <Group title="Installation">
+                    <dl className="flex flex-col gap-2 px-4 py-3 text-xs">
+                      {[["App executable", pathsInfo.appExe], ["App folder", pathsInfo.appDir], ["Config file", pathsInfo.configFile], ["History file", pathsInfo.historyFile]].map(([label, value]) => (
+                        <div key={label} className="flex flex-wrap gap-x-3">
+                          <dt className="text-muted-foreground w-28 shrink-0">{label}</dt>
+                          <dd className="min-w-48 flex-1 font-mono break-all">{value ?? "(unknown)"}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </Group>
+                  <p className="text-muted-foreground px-1 text-xs">
+                    App files and your data folder are kept separate, so updating or reinstalling does not move your profiles or sessions.
+                    The MSI and NSIS installers let you choose where the app is installed.
                   </p>
-                )}
-                {pathsInfo.cliError && (
-                  <p className="text-muted-foreground text-[11px]">CLI status fallback: {pathsInfo.cliError}</p>
-                )}
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    value={cliPathInput}
-                    onChange={(e) => {
-                      setCliPathInput(e.target.value);
-                      setPathsNotice(null);
-                    }}
-                    placeholder="Bundled CLI or path to sheyna-cli.js / sheyna.exe"
-                    aria-label="CLI script or executable path"
-                    className="bg-background border-input focus-visible:border-ring focus-visible:ring-ring/50 min-w-48 flex-1 rounded-md border px-2.5 py-1.5 font-mono text-xs outline-none focus-visible:ring-2"
-                  />
-                  <Button variant="outline" size="sm" disabled={pathsBusyAny} onClick={() => void pickExecutable("cli")}>
-                    <FolderOpen className="size-3.5" />
-                    Browse
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={pathsBusyAny || cliPathInput.trim().length === 0}
-                    onClick={() => void saveExecutablePath("cli")}
-                  >
-                    {pathsBusy === "cli" ? "Saving." : "Save CLI path"}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={pathsBusyAny || pathsInfo.savedCliPath === null}
-                    onClick={() => void resetExecutablePath("cli")}
-                  >
-                    <RotateCcw className="size-3.5" />
-                    Reset
-                  </Button>
-                </div>
-                <div className="text-muted-foreground text-[11px]">
-                  {pathsInfo.bundledCliPath ? (
+                </>
+              )}
+              <Notice notice={pathsNotice} />
+            </Page>
+          )}
+
+          {tab === "transfer" && (
+            <Page title="Import and export" description="Back up your data or move it to another device.">
+              <Group title="Export">
+                <Row
+                  title="Provider profiles"
+                  description="Contains your API keys, so keep the file private."
+                  control={
                     <>
-                      Bundled CLI: <span className="font-mono break-all">{pathsInfo.bundledCliPath}</span>
+                      <Button variant="ghost" size="sm" disabled={transferBusy} aria-label="Copy provider profiles as JSON" onClick={() => void handleCopyExport()}>
+                        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                        {copied ? "Copied" : "Copy"}
+                      </Button>
+                      <Button variant="outline" size="sm" disabled={transferBusy} aria-label="Download provider profiles" onClick={() => void handleDownloadExport()}>
+                        <Download className="size-3.5" />
+                        Download
+                      </Button>
                     </>
-                  ) : (
-                    "No bundled CLI found; the development build is used."
-                  )}
-                </div>
-              </div>
-
-              <div className="bg-card flex flex-col gap-3 rounded-lg border p-4">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                    Node executable
-                    <Badge variant="secondary" className="text-[10px]">
-                      {sourceLabel(pathsInfo.nodeSource)}
-                    </Badge>
-                  </div>
-                  <div className="text-muted-foreground text-xs">
-                    Node.js is optional: it is only needed when the active CLI is a JavaScript file. The bundled native CLI executable does not use it. Choose a custom <code>node.exe</code> if Node is not on PATH or you want a specific version.
-                  </div>
-                </div>
-                <div className="bg-muted/40 min-w-0 rounded-md border px-2.5 py-2 font-mono text-[11px] break-all">
-                  {pathsInfo.activeNodePath}
-                </div>
-                {pathsInfo.overrides.node !== null && (
-                  <p className="text-muted-foreground text-[11px]">
-                    <code>SHEYNA_NODE</code> is set to <span className="font-mono">{pathsInfo.overrides.node}</span>, so the saved Node
-                    path is not used until it is unset.
-                  </p>
-                )}
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    value={nodePathInput}
-                    onChange={(e) => {
-                      setNodePathInput(e.target.value);
-                      setPathsNotice(null);
-                    }}
-                    placeholder="Path to node.exe (default: node from PATH)"
-                    aria-label="Node executable path"
-                    className="bg-background border-input focus-visible:border-ring focus-visible:ring-ring/50 min-w-48 flex-1 rounded-md border px-2.5 py-1.5 font-mono text-xs outline-none focus-visible:ring-2"
-                  />
-                  <Button variant="outline" size="sm" disabled={pathsBusyAny} onClick={() => void pickExecutable("node")}>
-                    <FolderOpen className="size-3.5" />
-                    Browse
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={pathsBusyAny || nodePathInput.trim().length === 0}
-                    onClick={() => void saveExecutablePath("node")}
-                  >
-                    {pathsBusy === "node" ? "Saving." : "Save Node path"}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={pathsBusyAny || pathsInfo.savedNodePath === null}
-                    onClick={() => void resetExecutablePath("node")}
-                  >
-                    <RotateCcw className="size-3.5" />
-                    Reset
-                  </Button>
-                </div>
-              </div>
-
-              <div className="bg-card flex flex-col gap-1.5 rounded-lg border p-4 text-[11px]">
-                <div className="text-sm font-medium">Installation</div>
-                <div className="text-muted-foreground">
-                  App executable: <span className="font-mono break-all">{pathsInfo.appExe ?? "(unknown)"}</span>
-                </div>
-                <div className="text-muted-foreground">
-                  App folder: <span className="font-mono break-all">{pathsInfo.appDir ?? "(unknown)"}</span>
-                </div>
-                <div className="text-muted-foreground">
-                  Config file: <span className="font-mono break-all">{pathsInfo.configFile}</span>
-                </div>
-                <div className="text-muted-foreground">
-                  History file: <span className="font-mono break-all">{pathsInfo.historyFile}</span>
-                </div>
-                <p className="text-muted-foreground mt-1">
-                  The MSI and NSIS installers let you choose where the app is installed. App files and your data folder are kept
-                  separate, so updating or reinstalling the app does not move your provider profiles or sessions.
-                </p>
-              </div>
-            </>
-          )}
-          {pathsNotice && (
-            <p className={cn("text-xs", pathsNotice.level === "error" ? "text-destructive" : "text-muted-foreground")}>
-              {pathsNotice.text}
-            </p>
-          )}
-        </div>
-      )}
-
-      {tab === "transfer" && (
-        <div className="flex flex-col gap-4">
-          <div className="bg-card flex flex-col gap-3 rounded-lg border p-4">
-            <div>
-              <div className="text-sm font-medium">Export provider profiles</div>
-              <div className="text-muted-foreground text-xs">
-                Save your provider profiles to a JSON file to back them up or move them to another device. Keep it private - it contains API keys.
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" disabled={transferBusy} onClick={() => void handleDownloadExport()}>
-                <Download className="size-3.5" />
-                Download JSON
-              </Button>
-              <Button variant="outline" size="sm" disabled={transferBusy} onClick={() => void handleCopyExport()}>
-                {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                {copied ? "Copied" : "Copy JSON"}
-              </Button>
-            </div>
-          </div>
-
-          <div className="bg-card flex flex-col gap-3 rounded-lg border p-4">
-            <div>
-              <div className="text-sm font-medium">Export sessions data</div>
-              <div className="text-muted-foreground text-xs">
-                Save every saved session from all workspaces, including transcripts, titles, timestamps and settling state, to a JSON file. It never
-                includes provider API keys.
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" disabled={sessionExportBusy} onClick={() => void handleDownloadSessionsExport()}>
-                <Download className="size-3.5" />
-                {sessionExportBusy ? "Exporting." : "Download JSON"}
-              </Button>
-              <Button variant="outline" size="sm" disabled={sessionExportBusy} onClick={() => void handleCopySessionsExport()}>
-                {sessionsCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                {sessionsCopied ? "Copied" : "Copy JSON"}
-              </Button>
-            </div>
-            {sessionExportNotice && (
-              <p className={cn("text-xs", sessionExportNotice.level === "error" ? "text-destructive" : "text-muted-foreground")}>
-                {sessionExportNotice.text}
-              </p>
-            )}
-          </div>
-
-          <div className="bg-card flex flex-col gap-3 rounded-lg border p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <div className="text-sm font-medium">Import provider profiles</div>
-                <div className="text-muted-foreground text-xs">Load an exported JSON file or paste its contents below. It contains API keys.</div>
-              </div>
-              <input ref={fileInputRef} type="file" accept=".json,application/json" className="hidden" onChange={(e) => void handleImportFile(e)} />
-              <Button variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
-                <Upload className="size-3.5" />
-                Choose file
-              </Button>
-            </div>
-            <textarea
-              value={importText}
-              onChange={(e) => { setImportText(e.target.value); setTransferNotice(null); }}
-              placeholder={'{\n  "version": 1,\n  "providers": {\n    "sarvam": {\n      "name": "sarvam",\n      "kind": "sarvam",\n      "baseUrl": "https://api.sarvam.ai/v2",\n      "apiKey": "sk_..."\n    }\n  }\n}'}
-              rows={7}
-              className="bg-background border-input focus-visible:border-ring focus-visible:ring-ring/50 w-full rounded-md border px-3 py-2 font-mono text-xs outline-none focus-visible:ring-2"
-            />
-            <div className="flex flex-wrap gap-4 text-xs">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={overwriteImport}
-                  onChange={(e) => setOverwriteImport(e.target.checked)}
-                  className="accent-brand size-3.5"
+                  }
                 />
-                Overwrite existing provider profiles
-              </label>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className={cn("text-xs", parsedPreview && "error" in parsedPreview ? "text-destructive" : "text-muted-foreground")}>
-                {parsedPreview === null
-                  ? ""
-                  : "error" in parsedPreview
-                    ? parsedPreview.error
-                    : `${parsedPreview.count} provider ${parsedPreview.count === 1 ? "profile" : "profiles"} detected`}
-              </span>
-              <Button
-                size="sm"
-                disabled={transferBusy || !importText.trim() || Boolean(parsedPreview && "error" in parsedPreview)}
-                onClick={() => void handleImportSubmit()}
-              >
-                Import providers
-              </Button>
-            </div>
-          </div>
+                <Row
+                  title="Sessions"
+                  description="All workspaces, with transcripts, titles and settled state. No API keys."
+                  control={
+                    <>
+                      <Button variant="ghost" size="sm" disabled={sessionExportBusy} aria-label="Copy sessions as JSON" onClick={() => void handleCopySessionsExport()}>
+                        {sessionsCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                        {sessionsCopied ? "Copied" : "Copy"}
+                      </Button>
+                      <Button variant="outline" size="sm" disabled={sessionExportBusy} aria-label="Download sessions" onClick={() => void handleDownloadSessionsExport()}>
+                        <Download className="size-3.5" />
+                        {sessionExportBusy ? "Exporting…" : "Download"}
+                      </Button>
+                    </>
+                  }
+                />
+              </Group>
+              <Notice notice={sessionExportNotice} />
 
-          {transferNotice && (
-            <p className={cn("text-xs", transferNotice.level === "error" ? "text-destructive" : "text-muted-foreground")}>
-              {transferNotice.text}
-            </p>
+              <Group title="Import">
+                <Row
+                  title="Provider profiles"
+                  description="Choose an exported JSON file or paste its contents."
+                  control={
+                    <>
+                      <input ref={fileInputRef} type="file" accept=".json,application/json" className="hidden" onChange={(e) => void handleImportFile(e)} />
+                      <Button variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
+                        <Upload className="size-3.5" />
+                        Choose file
+                      </Button>
+                    </>
+                  }
+                >
+                  <Textarea aria-label="Provider profiles JSON" rows={7} className="max-h-64 font-mono text-xs md:text-xs" value={importText}
+                    onChange={(e) => { setImportText(e.target.value); setTransferNotice(null); }}
+                    placeholder={'{ "version": 1, "providers": { … } }'} />
+                  {parsedPreview && (
+                    <p className={cn("text-xs", "error" in parsedPreview ? "text-destructive" : "text-muted-foreground")}>
+                      {"error" in parsedPreview ? parsedPreview.error : `${parsedPreview.count} provider ${parsedPreview.count === 1 ? "profile" : "profiles"} detected`}
+                    </p>
+                  )}
+                </Row>
+                <ToggleRow label="Overwrite existing profiles" description="Replace saved profiles that have the same name."
+                  checked={overwriteImport} onChange={setOverwriteImport} />
+              </Group>
+              <div className="flex justify-end">
+                <Button size="sm" disabled={transferBusy || !importText.trim() || Boolean(parsedPreview && "error" in parsedPreview)} onClick={() => void handleImportSubmit()}>
+                  Import providers
+                </Button>
+              </div>
+              <Notice notice={transferNotice} />
+            </Page>
+          )}
+
+          {tab === "update" && (
+            <Page title="Updates" description="The CLI and desktop app update together.">
+              <Group>
+                <Row
+                  icon={<img src="/sheyna.png" alt="" className="size-8 shrink-0 select-none" draggable={false} />}
+                  title={`sheyna ${updateInfo?.currentVersion ?? ""}`}
+                  description={versionLine}
+                  control={
+                    <Button variant="outline" size="sm" disabled={updateChecking || updateInstalling || updateSourceBusy} onClick={() => void checkForUpdates(true)}>
+                      <RefreshCw className={cn("size-3.5", updateChecking && "animate-spin")} />
+                      Check for updates
+                    </Button>
+                  }
+                >
+                  {updateInfo?.error !== undefined && <p className="text-destructive text-xs break-words">{updateInfo.error}</p>}
+                </Row>
+                {updateInfo?.updateAvailable && (
+                  <Row
+                    title={`Version ${updateInfo.latestVersion}`}
+                    description={[
+                      updateInfo.publishedAt ? `Published ${new Date(updateInfo.publishedAt).toLocaleString()}` : "",
+                      updateInfo.installers?.length ? `Installers: ${updateInfo.installers.map((name) => name.toUpperCase()).join(", ")}` : "",
+                    ].filter(Boolean).join(" · ")}
+                    control={
+                      <Button size="sm" disabled={updateInstalling || updateChecking} onClick={() => void installUpdate()}>
+                        <Download className="size-3.5" />
+                        {updateInstalling ? "Installing…" : "Install and restart"}
+                      </Button>
+                    }
+                  >
+                    {updateInfo.notes !== null && (
+                      <pre className="bg-muted/40 max-h-56 overflow-auto rounded-md p-3 font-sans text-xs whitespace-pre-wrap">{updateInfo.notes}</pre>
+                    )}
+                  </Row>
+                )}
+              </Group>
+              <Notice notice={updateNotice} />
+
+              <Group>
+                <Row
+                  title="Update source"
+                  description={<>URL of the update manifest (latest.json). <code>SHEYNA_UPDATE_URL</code> overrides it.{updateInfo?.sourceOrigin === "env" ? " The variable is in use now." : ""}</>}
+                >
+                  <div className="flex gap-2">
+                    <Field className="flex-1 font-mono" aria-label="Update manifest URL" placeholder="https://example.com/sheyna/latest.json" value={updateSource}
+                      onChange={(e) => setUpdateSource(e.target.value)}
+                      onEnter={() => { if (!updateSourceBusy && !updateInstalling) void saveUpdateSource(); }} />
+                    <Button variant="outline" size="sm" disabled={updateSourceBusy || updateInstalling} onClick={() => void saveUpdateSource()}>
+                      {updateSourceBusy ? "Saving…" : "Save source"}
+                    </Button>
+                  </div>
+                </Row>
+              </Group>
+            </Page>
           )}
         </div>
-      )}
-
-      {tab === "update" && (
-        <div className="flex flex-col gap-3">
-          <div className="bg-card flex flex-col gap-3 rounded-lg border p-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="text-sm font-medium">
-                  sheyna {updateInfo?.currentVersion ?? "checking"}
-                </div>
-                <div className="text-muted-foreground text-xs">
-                  {updateChecking
-                    ? "Checking for updates."
-                    : updateInfo === null
-                      ? "Not checked yet."
-                      : updateInfo.error !== undefined
-                        ? "Could not check for updates."
-                        : !updateInfo.configured
-                          ? "Set an update source below to check for updates."
-                          : updateInfo.updateAvailable
-                            ? `Version ${updateInfo.latestVersion} is available.`
-                            : "sheyna is up to date."}
-                </div>
-                {updateInfo?.publishedAt && updateInfo.updateAvailable && (
-                  <div className="text-muted-foreground mt-0.5 text-[11px]">
-                    Published {new Date(updateInfo.publishedAt).toLocaleString()}
-                  </div>
-                )}
-                {updateInfo?.updateAvailable && updateInfo.installers && updateInfo.installers.length > 0 && (
-                  <div className="text-muted-foreground mt-0.5 text-[11px]">
-                    Installers in this release: {updateInfo.installers.map((name) => name.toUpperCase()).join(", ")}
-                  </div>
-                )}
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={updateChecking || updateInstalling || updateSourceBusy}
-                onClick={() => void checkForUpdates(true)}
-              >
-                <RefreshCw className={cn("size-3.5", updateChecking && "animate-spin")} />
-                {updateChecking ? "Checking." : "Check for updates"}
-              </Button>
-            </div>
-            {updateInfo?.updateAvailable && (
-              <div className="flex flex-col gap-2 border-t pt-3">
-                {updateInfo.notes !== null && (
-                  <pre className="bg-muted/40 max-h-56 overflow-auto rounded-md p-2 font-sans text-xs whitespace-pre-wrap">
-                    {updateInfo.notes}
-                  </pre>
-                )}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-muted-foreground text-[11px]">
-                    Updates the CLI and desktop app together, then restarts sheyna.
-                  </span>
-                  <Button size="sm" disabled={updateInstalling || updateChecking} onClick={() => void installUpdate()}>
-                    <Download className="size-3.5" />
-                    {updateInstalling ? "Installing." : "Install and restart"}
-                  </Button>
-                </div>
-              </div>
-            )}
-            {updateInfo?.error !== undefined && (
-              <p className="text-destructive text-xs">{updateInfo.error}</p>
-            )}
-          </div>
-
-          <div className="bg-card flex flex-col gap-2 rounded-lg border p-4">
-            <div>
-              <div className="text-sm font-medium">Update source</div>
-              <div className="text-muted-foreground text-xs">
-                HTTP(S) URL of the update manifest (latest.json). <code>SHEYNA_UPDATE_URL</code> overrides this setting.
-                {updateInfo?.sourceOrigin === "env" ? " Environment variable is currently in use." : ""}
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <input
-                value={updateSource}
-                onChange={(e) => setUpdateSource(e.target.value)}
-                placeholder="https://example.com/sheyna/latest.json"
-                aria-label="Update manifest URL"
-                className="bg-background border-input focus-visible:border-ring focus-visible:ring-ring/50 min-w-48 flex-1 rounded-md border px-2.5 py-1.5 font-mono text-xs outline-none focus-visible:ring-2"
-              />
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={updateSourceBusy || updateInstalling}
-                onClick={() => void saveUpdateSource()}
-              >
-                {updateSourceBusy ? "Saving." : "Save source"}
-              </Button>
-            </div>
-          </div>
-
-          {updateNotice && (
-            <p className={cn("text-xs", updateNotice.level === "error" ? "text-destructive" : "text-muted-foreground")}>
-              {updateNotice.text}
-            </p>
-          )}
-        </div>
-      )}
+      </div>
 
       <AddProvider open={adding} close={() => { setAdding(false); void loadProviderProfiles(); }} request={request} />
     </div>
