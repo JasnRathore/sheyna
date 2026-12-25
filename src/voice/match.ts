@@ -152,6 +152,23 @@ export function phoneticSkeleton(word: string): string {
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
+/**
+ * Common Hindi/Marathi function words and verbs. They are never repo terms, and
+ * phonetic matching on them collides with short Latin names (मैं ~ menu/mono/main).
+ */
+const PHONETIC_STOPWORDS = new Set([
+  "मैं", "मुझे", "मेरा", "मेरी", "मेरे", "मुझको", "तुम", "तुम्हारा", "तुम्हारी", "तुम्हारे", "आप", "आपका", "आपकी", "आपके",
+  "हम", "हमें", "हमारा", "हमारी", "हमारे", "यह", "यहाँ", "वह", "वहाँ", "ये", "वो", "वे", "एक", "कोई", "कुछ", "सब", "सभी",
+  "और", "या", "लेकिन", "पर", "पण", "का", "की", "के", "को", "से", "में", "तक", "लिए", "लिये", "साथ", "बिना", "है", "हैं",
+  "हो", "हूँ", "हूं", "था", "थी", "थे", "हुआ", "हुई", "हुए", "करो", "करें", "कर", "करा", "करूँ", "करूं", "करू", "करतो",
+  "करते", "करता", "करून", "आहे", "आहेत", "होता", "होती", "होते", "नाही", "नको", "नका", "मला", "आम्ही", "तुम्ही",
+  "त्यांना", "त्याला", "तिचा", "त्याचा", "माझा", "माझी", "माझे", "तुझा", "तुझी", "तुझे", "चा", "ची", "चे", "च्या",
+  "मध्ये", "साठी", "सोबत", "वर", "खाली", "आता", "नंतर", "कारण", "म्हणून", "जर", "तर", "आणि", "किंवा", "हे", "ही", "हा",
+  "ते", "ती", "तो", "त्या", "असे", "असा", "अशी", "काय", "कसे", "कसा", "कशी", "कुठे", "कधी", "बदल", "बदलो", "बदला",
+  "बदलायचा", "बदलायची", "बदलायचे", "ठीक", "द्या", "दो", "सांगा", "बताओ", "समजाओ", "समझाओ", "लिखो", "लिखा", "दिखाओ",
+  "दाखवा", "वापर", "वापरा", "कृपया", "जरा", "थोड", "थोडा", "थोडे", "आणखी", "पुन्हा", "सध्या", "आज", "उद्या", "नंतर",
+]);
+
 // ---------- language detection ----------
 
 const MARATHI_MARKERS = [
@@ -358,14 +375,18 @@ export function resolveUtterance(text: string, glossary: Glossary, opts: Resolve
         }
       }
       if (size === 1 && DEVANAGARI_RE.test(slice[0]!.text)) {
-        const sk = phoneticSkeleton(slice[0]!.text);
-        if (sk.length >= 2) {
-          const phonetic = index.skeletons.get(sk);
-          if (phonetic !== undefined) {
-            for (const target of phonetic) {
-              const kind = target.entry.kind;
-              addCandidate(groups, key, phrase, start, end, toCandidate(target.entry, 60 + KIND_WEIGHT[kind] + contextBonus(tokens, i + 1, kind), phrase));
-            }
+        const raw = slice[0]!.text;
+        const translit = phoneticSkeleton(raw);
+        // Skip common function words and only trust a phonetic match that points at
+        // a small, discriminative set of entries (short skeletons collide with names like menu/mono/main).
+        const discriminative = translit.length >= 3 ? (ph: AliasTarget[] | undefined) => ph !== undefined && ph.length <= 4 : (ph: AliasTarget[] | undefined) => ph !== undefined && ph.length === 1;
+        // Very short words (मैं, में, है, क्या) are grammar, not repo terms; Indian words for repo
+        // concepts (फाइल, सर्विस, लॉगिन) are at least four characters.
+        const phonetic = [...raw].length < 4 || PHONETIC_STOPWORDS.has(raw.toLowerCase()) ? undefined : index.skeletons.get(translit);
+        if (translit.length >= 2 && discriminative(phonetic)) {
+          for (const target of phonetic!) {
+            const kind = target.entry.kind;
+            addCandidate(groups, key, phrase, start, end, toCandidate(target.entry, 60 + KIND_WEIGHT[kind] + contextBonus(tokens, i + 1, kind), phrase));
           }
         }
       }
@@ -392,7 +413,8 @@ export function resolveUtterance(text: string, glossary: Glossary, opts: Resolve
     if (second === undefined || top.score - second.score >= AMBIGUITY_MARGIN) {
       chosen.push({ group, candidate: top });
     } else {
-      const close = ranked.filter((c) => top.score - c.score < AMBIGUITY_MARGIN);
+      // Mobile and desktop UIs show a short list of choices; keep it to the closest five.
+      const close = ranked.filter((c) => top.score - c.score < AMBIGUITY_MARGIN).slice(0, 5);
       ambiguous.push({ key: group.key, phrase: group.phrase, candidates: close });
     }
   }

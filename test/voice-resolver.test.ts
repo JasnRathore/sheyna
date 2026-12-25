@@ -168,6 +168,47 @@ describe("term resolver", () => {
     assert.ok(result.utterance.protected.includes("src/userService.ts"));
     assert.ok(result.utterance.protected.includes("`getUser`"));
   });
+
+  it("does not phonetically match Hindi/Marathi function words to short Latin names", () => {
+    // Regression: "मैं" (I) shares the consonant skeleton "mn" with menu, mono, main, min...
+    const names = ["menuCSS", "menuJS", "MONO", "BEAT_MIN", "CHANGE_MIN", "HOLD_MIN", "src/main.ts", "src/menu.ts", "src/min.ts"];
+    const manual: Glossary = {
+      root: "/repo",
+      builtAt: 0,
+      entries: names.map((term) => ({ term, kind: term.includes("/") ? "file" : "symbol", aliases: [term, ...splitIdentifier(term)], ...(term.includes("/") ? { path: term } : {}) })),
+    };
+    for (const text of ["मैं English में respond करूँ।", "मैं यह फाइल बदलूँ", "में बदलाव करो", "है क्या हो", "menuCSS बदलो"]) {
+      const result = resolveUtterance(text, manual, { langHint: "hi-IN" });
+      if (text.startsWith("menuCSS")) {
+        assert.equal(result.ambiguous.length, 0, text);
+        assert.equal(result.matched[0]?.term, "menuCSS", text);
+      } else {
+        // menuCSS/menu.ts may still match if the student actually says "menuCSS", but "मैं"/"में" must never trigger it.
+        assert.ok(!result.ambiguous.some((a) => a.phrase === "मैं" || a.phrase === "में"), JSON.stringify(result.ambiguous));
+        assert.ok(!result.matched.some((m) => m.matched === "मैं" || m.matched === "में"), text + " -> " + JSON.stringify(result.matched));
+      }
+    }
+    const sentence = resolveUtterance("मैं English में respond करूँ।", manual, { langHint: "hi-IN" });
+    assert.equal(sentence.ambiguous.length, 0);
+    assert.equal(sentence.matched.length, 0);
+    assert.equal(sentence.utterance.resolved, "मैं English में respond करूँ।");
+  });
+
+  it("caps ambiguity choices to the five closest candidates", () => {
+    const manual: Glossary = {
+      root: "/repo",
+      builtAt: 0,
+      entries: Array.from({ length: 9 }, (_, i) => ({
+        term: `src/service${i}.ts`,
+        kind: "file" as const,
+        aliases: ["service", `service ${i}`],
+        path: `src/service${i}.ts`,
+      })),
+    };
+    const result = resolveUtterance("service बदल", manual, { langHint: "hi-IN" });
+    assert.equal(result.ambiguous.length, 1);
+    assert.equal(result.ambiguous[0]!.candidates.length, 5);
+  });
 });
 
 describe("placeholder protection", () => {
