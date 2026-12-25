@@ -195,6 +195,29 @@ describe("daemon remote access over loopback", () => {
       const remoteControl = await fetch(`http://127.0.0.1:${port}/v1/remote/status`, { headers: { cookie: token } });
       assert.equal(remoteControl.status, 404);
 
+      // Full desktop web client is served under /desktop/.
+      const desktopHtml = await fetch(`http://127.0.0.1:${port}/desktop/`);
+      assert.equal(desktopHtml.status, 200);
+      assert.match(desktopHtml.headers.get("content-type") ?? "", /text\/html/);
+      assert.match(await desktopHtml.text(), /<div id="root"><\/div>/);
+
+      // Host filesystem browser and upload endpoint work for paired devices.
+      const fsList = await fetch(`http://127.0.0.1:${port}/v1/fs/list`, { headers: { cookie: token } });
+      assert.equal(fsList.status, 200);
+      const listed = (await fsList.json()) as { path: string; dirs: unknown[]; files: unknown[] };
+      assert.ok(typeof listed.path === "string" && listed.path.length > 0);
+      assert.ok(Array.isArray(listed.dirs) && Array.isArray(listed.files));
+      const upload = await fetch(`http://127.0.0.1:${port}/v1/fs/upload`, {
+        method: "POST",
+        headers: { cookie: token, "content-type": "application/json" },
+        body: JSON.stringify({ name: "note.txt", data: Buffer.from("hello").toString("base64") }),
+      });
+      assert.equal(upload.status, 200);
+      const uploaded = (await upload.json()) as { path: string; name: string };
+      assert.equal(uploaded.name, "note.txt");
+      assert.equal(await fsp.readFile(uploaded.path, "utf8"), "hello");
+      await fsp.rm(path.dirname(uploaded.path), { recursive: true, force: true });
+
       // Revoke removes device access.
       const revoke = await fetch(`http://127.0.0.1:${info.port}/v1/remote/revoke`, {
         method: "POST",

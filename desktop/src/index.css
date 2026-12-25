@@ -73,3 +73,24 @@
 .notch-side { position: absolute; top: var(--r); bottom: 25px; left: -1px; width: 1px; background: var(--edge); }
 .notch-end { top: calc(100% - 1px); right: 0;
   background: radial-gradient(circle at 0 100%, transparent calc(var(--r) - 1px), var(--edge) calc(var(--r) - 1px) var(--r), var(--deep) var(--r)); }
+
+/* Browser file/folder picker for the remote web build. */
+.web-picker-backdrop { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, .55); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.web-picker { background: var(--background); color: var(--foreground); border: 1px solid var(--border); border-radius: 14px; width: min(560px, 100%); max-height: min(72vh, 580px); display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 60px rgba(0, 0, 0, .45); font-size: 13px; }
+.web-picker-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.web-picker-close { border: 0; background: transparent; color: var(--muted-foreground); font-size: 20px; line-height: 1; padding: 2px 6px; border-radius: 6px; cursor: pointer; }
+.web-picker-close:hover { background: var(--accent); color: var(--foreground); }
+.web-picker-path { display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.web-picker-path input { flex: 1; min-width: 0; background: var(--deep); color: var(--foreground); border: 1px solid var(--input); border-radius: 8px; padding: 6px 8px; font: inherit; font-family: ui-monospace, monospace; font-size: 12px; outline: none; }
+.web-picker-path input:focus { border-color: var(--ring); }
+.web-picker-btn { border: 1px solid var(--border); background: var(--card); color: var(--foreground); border-radius: 8px; padding: 6px 12px; font: inherit; cursor: pointer; }
+.web-picker-btn:hover:not(:disabled) { background: var(--accent); }
+.web-picker-btn:disabled { opacity: .45; cursor: default; }
+.web-picker-btn.primary { background: var(--primary); color: var(--primary-foreground); border-color: transparent; }
+.web-picker-list { flex: 1; overflow-y: auto; padding: 6px; min-height: 180px; }
+.web-picker-entry { display: block; width: 100%; text-align: left; border: 0; background: transparent; color: var(--foreground); padding: 7px 8px; border-radius: 6px; cursor: pointer; font: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.web-picker-entry:hover { background: var(--accent); }
+.web-picker-entry.selected { background: var(--accent); }
+.web-picker-empty { color: var(--muted-foreground); padding: 18px; text-align: center; }
+.web-picker-foot { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); }
+.web-picker-hint { flex: 1; min-width: 0; color: var(--muted-foreground); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

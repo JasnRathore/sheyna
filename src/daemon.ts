@@ -9,6 +9,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { promises as fsp } from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { getConfigPaths, type ConfigPaths } from "./config.js";
@@ -979,7 +980,12 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<void> {
           return;
         }
         if (method === "GET" || method === "HEAD") {
-          const route = pathname === "/" ? "/index.html" : pathname;
+          const route =
+            pathname === "/"
+              ? "/index.html"
+              : pathname === "/desktop" || pathname === "/desktop/"
+                ? "/desktop/index.html"
+                : pathname;
           const asset = remoteAssets?.get(route);
           if (asset !== undefined) {
             const cache = /index\.html|app\.js|app\.css|manifest|sw\.js/.test(route) ? "no-cache" : "public, max-age=3600";
@@ -1071,6 +1077,43 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<void> {
           const result = revokeDevices(remoteState, String(body.id ?? "all"));
           remoteState = await saveRemoteState(paths, result.state);
           jsonReply(res, 200, { removed: result.removed, devices: publicDevices(remoteState) });
+          return;
+        }
+
+        if (method === "GET" && pathname === "/v1/fs/list") {
+          const raw = (url.searchParams.get("path") ?? "").trim();
+          const requested =
+            raw.length === 0 || raw === "~"
+              ? os.homedir()
+              : raw.startsWith("~/") || raw.startsWith("~\\")
+                ? path.join(os.homedir(), raw.slice(2))
+                : raw;
+          const target = path.resolve(requested);
+          const entries = await fsp.readdir(target, { withFileTypes: true });
+          const dirs: Array<{ name: string; path: string }> = [];
+          const files: Array<{ name: string; path: string }> = [];
+          for (const entry of entries.slice(0, 5000)) {
+            const full = path.join(target, entry.name);
+            if (entry.isDirectory()) dirs.push({ name: entry.name, path: full });
+            else if (entry.isFile()) files.push({ name: entry.name, path: full });
+          }
+          dirs.sort((a, b) => a.name.localeCompare(b.name));
+          files.sort((a, b) => a.name.localeCompare(b.name));
+          const parent = path.dirname(target) === target ? null : path.dirname(target);
+          jsonReply(res, 200, { path: target, parent, dirs, files });
+          return;
+        }
+        if (method === "POST" && pathname === "/v1/fs/upload") {
+          const body = await readJson(req);
+          const rawName = path.basename(String(body.name ?? "").replace(/[\\/]+/g, "/"));
+          const data = String(body.data ?? "");
+          const buffer = Buffer.from(data, "base64");
+          if (buffer.length === 0) throw new Error("The uploaded file is empty.");
+          if (buffer.length > 20 * 1024 * 1024) throw new Error("The uploaded file is larger than 20 MB.");
+          const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "sheyna-upload-"));
+          const file = path.join(dir, rawName.length > 0 && rawName !== "." && rawName !== ".." ? rawName : "upload.bin");
+          await fsp.writeFile(file, buffer);
+          jsonReply(res, 200, { path: file, name: path.basename(file) });
           return;
         }
 

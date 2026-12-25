@@ -14,6 +14,8 @@ type Tauri = {
   };
 };
 export const tauri = () => (window as unknown as { __TAURI__: Tauri }).__TAURI__;
+/** True in the browser build served by the remote daemon, where a web transport replaces Tauri. */
+export const isWebClient = () => typeof window !== "undefined" && Boolean((window as unknown as { __SHEYNA_WEB__?: boolean }).__SHEYNA_WEB__);
 export type BridgeEvent = { type: string } & Record<string, any>;
 export type Session = { id: string; title: string; updatedAt: string; workspace: string; settled?: boolean };
 /** A running background session reported by `sheyna --daemon-list`. */

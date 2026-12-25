@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { fileName, tauri } from "@/bridge";
+import { fileName, isWebClient, tauri } from "@/bridge";
 import { desktopDraftKey, moveDesktopDraft, readDesktopDraft, writeDesktopDraft } from "@/drafts";
 import { cn } from "@/lib/utils";
 import type { State, Suggestions } from "@/state";
@@ -128,6 +128,7 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
   };
   // Files dragged from anywhere on the computer, including outside the workspace.
   useEffect(() => {
+    if (isWebClient()) return;
     let alive = true;
     let remove: (() => void) | undefined;
     void getCurrentWebview()
@@ -149,21 +150,48 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
       remove?.();
     };
   }, []);
+  const attachImageFile = (file: File, name: string) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result as string;
+      setAttachments((all) => [
+        ...all,
+        { id: nextAttachment.current++, kind: "pasted", name, dataUrl },
+      ]);
+    };
+    reader.readAsDataURL(file);
+  };
+  const uploadFile = async (file: File) => {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = "";
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) binary += String.fromCharCode(...bytes.subarray(i, i + step));
+    const res = await fetch("/v1/fs/upload", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: file.name, data: btoa(binary) }),
+    });
+    if (!res.ok) throw new Error("Could not upload " + file.name);
+    const uploaded = (await res.json()) as { path?: string };
+    if (typeof uploaded.path === "string" && uploaded.path.length > 0) addFiles([uploaded.path]);
+  };
+  const onWebDrop = (e: React.DragEvent) => {
+    if (!isWebClient()) return;
+    e.preventDefault();
+    setDragging(false);
+    const files = [...e.dataTransfer.files];
+    if (files.length === 0) return;
+    for (const file of files) {
+      if (/^image\/(png|jpeg|gif|webp)$/.test(file.type)) attachImageFile(file, file.name || "dropped." + file.type.split("/")[1]);
+      else void uploadFile(file).catch(() => {});
+    }
+  };
   const onPaste = (e: React.ClipboardEvent) => {
     const files = [...e.clipboardData.files].filter((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
     if (!files.length) return;
     e.preventDefault();
-    for (const file of files) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = reader.result as string;
-        setAttachments((all) => [
-          ...all,
-          { id: nextAttachment.current++, kind: "pasted", name: "pasted." + file.type.split("/")[1], dataUrl },
-        ]);
-      };
-      reader.readAsDataURL(file);
-    }
+    for (const file of files) attachImageFile(file, "pasted." + file.type.split("/")[1]);
   };
   const edit = (value: string, at = value.length) => {
     setText(value);
@@ -399,7 +427,7 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
     (model || "Model");
 
   return (
-    <div className="relative">
+    <div className="relative" onDragOver={(e) => { if (isWebClient()) { e.preventDefault(); setDragging(true); } }} onDragLeave={(e) => { if (isWebClient() && e.currentTarget === e.target) setDragging(false); }} onDrop={onWebDrop}>
       {dragging && (
         <div className="bg-background/85 pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed">
           <span className="text-muted-foreground flex items-center gap-1.5 text-sm"><Paperclip className="size-4" />Drop files to attach</span>

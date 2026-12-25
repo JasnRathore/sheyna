@@ -19,9 +19,11 @@ jobs:
           cache: npm
       - name: Install CLI dependencies
         run: npm ci
-      - name: Run test suite
-        run: npm run test:ci
       - name: Install desktop dependencies
         run: npm --prefix desktop ci
+      - name: Run test suite
+        run: npm run test:ci
       - name: Build desktop web UI
         run: npm --prefix desktop run web:build
+      - name: Build remote desktop web UI
+        run: npm --prefix desktop run web:remote

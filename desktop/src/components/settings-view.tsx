@@ -38,6 +38,7 @@ import {
   type ProviderProfile,
   type Session,
 } from "@/bridge";
+import { isWebClient } from "@/bridge";
 import { cn } from "@/lib/utils";
 
 type Tab = "startup" | "sessions" | "providers" | "projects" | "transfer" | "paths" | "update";
@@ -185,6 +186,8 @@ export function SettingsView({
   newSession,
   request,
 }: SettingsViewProps) {
+  const web = isWebClient();
+  const visibleTabs = web ? TABS.filter((item) => item.id !== "paths" && item.id !== "update") : TABS;
   const [tab, setTab] = useState<Tab>("startup");
   const [adding, setAdding] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
@@ -891,7 +894,7 @@ export function SettingsView({
     <div ref={rootRef} className="@container mx-auto w-full max-w-3xl">
       <div className="flex flex-col gap-4 py-4 @2xl:flex-row @2xl:items-start @2xl:gap-8 @2xl:py-6">
         <nav aria-label="Settings sections" className="flex shrink-0 gap-0.5 overflow-x-auto @2xl:sticky @2xl:top-6 @2xl:w-40 @2xl:flex-col">
-          {TABS.map((item) => (
+          {visibleTabs.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -913,10 +916,14 @@ export function SettingsView({
           {tab === "startup" && (
             <Page title="Startup" description="How sheyna opens and what keeps running.">
               <Group>
-                <ToggleRow label="Launch sheyna at startup" description="Start automatically when you sign in to Windows."
-                  checked={launchOnBoot} disabled={startupBusy} onChange={(next) => void toggleLaunchOnBoot(next)} />
-                <ToggleRow label="Start minimized to tray" description="Hide the window to the system tray when sheyna opens."
-                  checked={startMinimized} onChange={setStartMinimized} />
+                {!web && (
+                  <ToggleRow label="Launch sheyna at startup" description="Start automatically when you sign in to Windows."
+                    checked={launchOnBoot} disabled={startupBusy} onChange={(next) => void toggleLaunchOnBoot(next)} />
+                )}
+                {!web && (
+                  <ToggleRow label="Start minimized to tray" description="Hide the window to the system tray when sheyna opens."
+                    checked={startMinimized} onChange={setStartMinimized} />
+                )}
                 <ToggleRow label="Reopen last project" description="Remember the last folder you opened across restarts."
                   checked={reopenLast} onChange={setReopenLast} />
               </Group>

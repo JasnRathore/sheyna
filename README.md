@@ -278,7 +278,9 @@ Context usage is estimated from message sizes at about 3.5 characters per token.
 
 Use sheyna on your PC from an Android phone with Tailscale. The daemon serves a small mobile web app on a loopback port; `tailscale serve` publishes it over HTTPS on your tailnet only. Nothing is exposed to the public internet and Funnel is not used.
 
-There is a native Android app in [`android/`](android/). It wraps the same remote UI in a full-screen WebView with a native first-run setup screen, saved server URL, microphone permission handling, error/retry screen and Android back-button support. Build the debug APK with `npm run android:build` (needs JDK 17+ and the Android SDK; set `ANDROID_HOME` or `android/local.properties`), then install `dist-release/sheyna-android-debug.apk` with `adb install -r dist-release/sheyna-android-debug.apk` or by opening the file on the phone. On first launch enter the URL from `sheyna remote on` and the optional pairing code; later launches open the saved server directly.
+There is a native Android app in [`android/`](android/). It wraps the mobile remote UI in a full-screen WebView with a native first-run setup screen, saved server URL, microphone permission handling, error/retry screen and Android back-button support. Build the debug APK with `npm run android:build` (needs JDK 17+ and the Android SDK; set `ANDROID_HOME` or `android/local.properties`), then install `dist-release/sheyna-android-debug.apk` with `adb install -r dist-release/sheyna-android-debug.apk` or by opening the file on the phone. On first launch enter the URL from `sheyna remote on` and the optional pairing code; later launches open the saved server directly.
+
+Desktop browsers get the **full desktop app UI** at `https://<pc>.<tailnet>.ts.net/desktop/` (opening the root URL on a desktop browser redirects there automatically). It is the same React interface as the desktop app with a browser transport: sidebar, sessions, composer, attachments, review panel, settings, voice and spoken replies. Host-only desktop settings (Updates, Paths, launch at startup) are hidden in the browser build; the folder/file picker browses the host filesystem through the paired daemon, and dropped files are uploaded to the host before attaching.
 
 ```text
 sheyna remote on                 # start remote access, print URL, code and QR
@@ -292,9 +294,9 @@ sheyna remote off                # stop remote access and remove the Serve handl
 Setup:
 
 1. Install Tailscale on the PC and Android phone and sign in to the same tailnet. Enable HTTPS certificates for the tailnet in the Tailscale admin console if prompted.
-2. Run `sheyna remote on` on the PC. It prints a pairing URL, code and terminal QR (add `--https-port 8443` if 443 is already used).
-3. On Android, keep Tailscale connected, scan the QR or open the URL in Chrome, and enter the pairing code once. Use Chrome's **Add to Home screen** to install it as a PWA.
-4. Use the mobile app to browse running and saved sessions, send prompts, answer approvals, switch model and mode, review changes, hold the mic to dictate, and enable spoken replies. Keep the PC awake and Tailscale connected.
+2. Run `sheyna remote on` on the PC. It prints a pairing URL, desktop web URL (`/desktop/`), code and terminal QR (add `--https-port 8443` if 443 is already used).
+3. On Android, keep Tailscale connected, open the sheyna app or scan the QR in Chrome, and enter the pairing code once. On a computer, open `https://<pc>.<tailnet>.ts.net/desktop/` and enter the same code.
+4. Use the app to browse running and saved sessions, send prompts, answer approvals, switch model and mode, review changes, hold the mic to dictate, and enable spoken replies. Keep the PC awake and Tailscale connected.
 
 Security notes:
 

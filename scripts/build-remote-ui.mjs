@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** Build the mobile remote web client into dist/remote-web and inline assets for bundles. */
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -67,6 +68,52 @@ export async function buildRemoteUi(rootDir = root) {
   }
   // "/" serves index.html too.
   manifest.files["/"] = { file: "index.html", type: TYPES["/index.html"] };
+
+  // Build the full desktop React UI for browser use under /desktop/.
+  const desktopDir = path.join(rootDir, "desktop");
+  const viteBin = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
+  if (existsSync(viteBin)) {
+    const desktopBuild = spawnSync(process.execPath, [viteBin, "build", "--config", "vite.remote.config.ts"], {
+      cwd: desktopDir,
+      stdio: "inherit",
+    });
+    if (desktopBuild.error) throw desktopBuild.error;
+    if (desktopBuild.status !== 0) throw new Error("Could not build the desktop web client.");
+    const desktopOut = path.join(outDir, "desktop");
+    const typeFor = (name) => {
+      const ext = path.extname(name).toLowerCase();
+      if (ext === ".html") return "text/html; charset=utf-8";
+      if (ext === ".js" || ext === ".mjs") return "text/javascript; charset=utf-8";
+      if (ext === ".css") return "text/css; charset=utf-8";
+      if (ext === ".png") return "image/png";
+      if (ext === ".ico") return "image/x-icon";
+      if (ext === ".svg") return "image/svg+xml";
+      if (ext === ".webmanifest" || ext === ".json") return "application/manifest+json; charset=utf-8";
+      if (ext === ".woff2") return "font/woff2";
+      return "application/octet-stream";
+    };
+    const walk = (dir, prefix = "") => {
+      for (const name of readdirSync(dir)) {
+        const full = path.join(dir, name);
+        const rel = prefix.length > 0 ? prefix + "/" + name : name;
+        if (statSync(full).isDirectory()) walk(full, rel);
+        else {
+          const route = "/desktop/" + rel;
+          const type = typeFor(name);
+          const body = readFileSync(full);
+          manifest.files[route] = { file: "desktop/" + rel, type };
+          assets[route] = { type, base64: body.toString("base64") };
+          if (rel === "sheyna.png") assets["/sheyna.png"] = assets[route];
+        }
+      }
+    };
+    walk(desktopOut);
+    if (existsSync(path.join(desktopOut, "sheyna.png"))) {
+      manifest.files["/sheyna.png"] = { file: "desktop/sheyna.png", type: "image/png" };
+    }
+  } else {
+    console.warn("Desktop web client skipped: run `npm --prefix desktop ci` to build /desktop/.");
+  }
   writeFileSync(path.join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
   return { outDir, assets };
 }

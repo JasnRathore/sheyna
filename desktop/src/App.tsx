@@ -12,7 +12,7 @@ import { Sidebar, type LiveInfo } from "@/components/sidebar";
 import { TimelineItem } from "@/components/timeline";
 import { WindowControls } from "@/components/title-bar";
 import { ResizeHandle } from "@/components/resize-handle";
-import { folderKey, folderName, tauri, type BridgeEvent, type DaemonSessionList, type Session, type Transcript } from "@/bridge";
+import { folderKey, folderName, isWebClient, tauri, type BridgeEvent, type DaemonSessionList, type Session, type Transcript } from "@/bridge";
 import { initial, initialStore, reduceStore } from "@/state";
 
 // A session with nothing but the startup pills has not been used yet.
@@ -45,6 +45,7 @@ const remember = (value?: string) => {
 };
 
 export function App() {
+  const web = isWebClient();
   const [store, dispatch] = useReducer(reduceStore, initialStore);
   const activeKey = store.active;
   const active = activeKey !== null ? store.sessions[activeKey] : undefined;
@@ -590,12 +591,12 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="relative flex h-full">
-        <WindowControls />
+        {!web && <WindowControls />}
         <motion.aside initial={false} animate={{ width: sidebar ? 256 : 56 }} transition={{ type: "spring", stiffness: 400, damping: 40 }} className="shrink-0 overflow-hidden">
           <Sidebar renameSession={renameSession} settleSession={settleSession} deleteSession={deleteSession} deleteProject={deleteProject} state={sidebarState} selectedId={settingsOpen ? null : selectedId} cwd={sidebarCwd} mini={!sidebar} live={live} open={open} projects={projects.filter((p) => !hidden.has(folderKey(p)))} newSession={newSession} openFolder={openFolder} search={() => setPalette(true)} openSettings={() => setSettingsOpen((v) => !v)} settingsOpen={settingsOpen} />
         </motion.aside>
         <main className={"bg-background my-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border shadow-sm" + (review && active && !settingsOpen ? "" : " mr-2")}>
-          <header data-tauri-drag-region className={"flex h-11 shrink-0 items-center gap-2 border-b px-2" + (review && active && !settingsOpen ? "" : " pr-[118px]")}>
+          <header data-tauri-drag-region className={"flex h-11 shrink-0 items-center gap-2 border-b px-2" + (!web && !(review && active && !settingsOpen) ? " pr-[118px]" : "")}>
             <Button variant="ghost" size="icon" className="size-7" title="Toggle sidebar (Ctrl B)" onClick={() => setSidebar(!sidebar)}><PanelLeft /></Button>
             <h1 data-tauri-drag-region className="flex-1 truncate font-medium">{settingsOpen ? "Settings" : title}</h1>
             {settingsOpen ? (
