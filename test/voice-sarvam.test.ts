@@ -8,7 +8,6 @@ import {
   resolveSarvamKey,
   SarvamSpeechError,
   SARVAM_STT_MAX_SECONDS,
-  SARVAM_TRANSLATE_MAX_CHARS,
   SARVAM_TTS_MAX_CHARS,
   type SarvamSpeechErrorKind,
 } from "../src/voice/sarvam-speech.js";
@@ -187,35 +186,6 @@ describe("SarvamSpeechClient.transcribe", () => {
     const { fetch } = fakeFetch(() => jsonResponse({ request_id: "r1" }));
     const client = createSarvamSpeech({ apiKey: "sk_test", fetch });
     await rejectsWithKind(client.transcribe(new Uint8Array([1])), "protocol");
-  });
-});
-
-describe("SarvamSpeechClient.translate", () => {
-  it("posts a short text to /translate with mayura:v1", async () => {
-    const { fetch, calls } = fakeFetch(() => jsonResponse({ translated_text: "Change the login check", source_language_code: "mr-IN" }));
-    const client = createSarvamSpeech({ apiKey: "sk_test", fetch });
-    const out = await client.translate("login check बदल", { from: "mr-IN", to: "en-IN" });
-    assert.deepEqual(out, { text: "Change the login check", sourceLanguageCode: "mr-IN" });
-    const call = calls[0]!;
-    assert.equal(call.url, "https://api.sarvam.ai/translate");
-    assert.equal(call.headers.get("api-subscription-key"), "sk_test");
-    assert.equal(call.headers.get("content-type"), "application/json");
-    assert.deepEqual(JSON.parse(String(call.init.body)), {
-      input: "login check बदल",
-      source_language_code: "mr-IN",
-      target_language_code: "en-IN",
-      model: "mayura:v1",
-      mode: "formal",
-      numerals_format: "international",
-    });
-  });
-
-  it("rejects text over the mayura:v1 limit before calling Sarvam", async () => {
-    const { fetch, calls } = fakeFetch(() => jsonResponse({ translated_text: "x" }));
-    const client = createSarvamSpeech({ apiKey: "sk_test", fetch });
-    await rejectsWithKind(client.translate("a".repeat(SARVAM_TRANSLATE_MAX_CHARS + 1), { from: "hi-IN", to: "en-IN" }), "too_long");
-    await rejectsWithKind(client.translate("   ", { from: "hi-IN", to: "en-IN" }), "invalid");
-    assert.equal(calls.length, 0);
   });
 });
 

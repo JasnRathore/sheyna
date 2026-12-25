@@ -14,11 +14,8 @@ export type Item = { id: number } & (
   | { kind: "loaded"; project: string | null; skills: number; commands: string[] }
   | { kind: "skills"; skills: SkillEntry[] }
   | { kind: "step"; rows: Row[]; done: boolean }
-  | { kind: "voicePlan"; planId: string; lang: string; intentKind: "edit" | "explain"; summary: string; files: string[]; text: string }
-  | { kind: "voiceResult"; resultId: string; lang: string; files: string[]; explanation?: string; error?: string; diff?: string; summary?: string; spoken?: string }
 );
 
-const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
 export type State = {
   items: Item[]; nextId: number; busy: boolean; queued: number; activity: string;
   ended: boolean; question: BridgeEvent | null; catalog: Catalog | null; mode: string; loading: boolean;
@@ -70,32 +67,6 @@ export function reduce(state: State, e: BridgeEvent): State {
     case "busy": return { ...state, busy: true };
     case "idle":
       return { ...state, busy: false, items: state.items.map((item) => (item.kind === "step" && !item.done ? { ...item, done: true } : item)) };
-    case "voicePlan": {
-      const intent = (e.intent ?? {}) as Record<string, unknown>;
-      return add({
-        kind: "voicePlan",
-        planId: String(e.id ?? e.planId ?? ""),
-        lang: String(e.lang ?? "hi-IN"),
-        intentKind: intent.kind === "explain" ? "explain" : "edit",
-        summary: typeof intent.summary === "string" ? intent.summary : "",
-        files: stringList(intent.files),
-        text: typeof e.text === "string" ? e.text : "",
-      });
-    }
-    case "voicePlanClosed":
-      return { ...state, items: state.items.filter((item) => !(item.kind === "voicePlan" && item.planId === String(e.planId ?? ""))) };
-    case "voiceResult":
-      return add({
-        kind: "voiceResult",
-        resultId: String(e.id ?? ""),
-        lang: String(e.lang ?? "hi-IN"),
-        files: stringList(e.files),
-        ...(typeof e.explanation === "string" ? { explanation: e.explanation } : {}),
-        ...(typeof e.error === "string" ? { error: e.error } : {}),
-        ...(typeof e.diff === "string" ? { diff: e.diff } : {}),
-        ...(typeof e.summary === "string" ? { summary: e.summary } : {}),
-        ...(typeof e.spoken === "string" ? { spoken: e.spoken } : {}),
-      });
     case "question": return { ...state, question: e };
     case "pick": return { ...state, question: e };
     case "questionClosed": case "pickClosed": return { ...state, question: null };
@@ -150,7 +121,7 @@ export type StoreAction =
 
 /** Replaying a saved transcript while a preview is attached would duplicate what is already on screen. */
 const REPLAY_WHILE_ATTACHING = new Set([
-  "clear", "user", "assistant", "delta", "textEnd", "exec", "tool", "output", "exec_result", "section", "summary", "log", "voiceResult",
+  "clear", "user", "assistant", "delta", "textEnd", "exec", "tool", "output", "exec_result", "section", "summary", "log",
 ]);
 
 /** Turn a saved transcript into timeline items, grouping script/tool/result rows into steps like a live turn. */

@@ -18,21 +18,6 @@ Source: <https://docs.sarvam.ai/api-reference/speech-to-text/transcribe.md>
 - Response 200: `{ request_id, transcript, language_code, language_probability?, words?/segments?/timestamps? }`.
 - Errors: 400, 402, 403, 429, 500, 503 with `{ error: { request_id, message, code } }`.
 
-## Translate — `POST /translate`
-
-Source: <https://docs.sarvam.ai/api-reference/text/translate-text.md>
-
-- `Content-Type: application/json`
-- `input` (required): text. Max **1000 chars for `mayura:v1`**, 2000 for `sarvam-translate:v1`.
-- `source_language_code`, `target_language_code`: `hi-IN`, `mr-IN`, `en-IN`, ... (`auto` allowed with `mayura:v1`).
-- `model`: `mayura:v1` (12 languages, supports modes, output scripts) or `sarvam-translate:v1` (22 languages, `formal` only, no transliteration).
-- `mode`: `formal` (default), `modern-colloquial`, `classic-colloquial`, `code-mixed` — only `mayura:v1` supports anything other than `formal`.
-- `numerals_format`: `international` (default) or `native`.
-- Response 200: `{ request_id, translated_text, source_language_code }`.
-- Errors 400, 402, 403, 422, 429, 500 with `{ error: { request_id, message, code } }`.
-
-Our choice: `mayura:v1`, mode `formal`, `numerals_format: "international"`, only for short texts (<= 1000 chars). Speech translation (`saaras:v4` with `mode=translate`) is an alternative for going straight from audio to English; we keep the transcript in the student's language for the editable step and translate text afterwards.
-
 ## Text to speech — `POST /text-to-speech`
 
 Source: <https://docs.sarvam.ai/api-reference/text-to-speech/convert.md>
@@ -49,7 +34,7 @@ Source: <https://docs.sarvam.ai/api-reference/text-to-speech/convert.md>
 
 - `sarvam-105b` is the default Sarvam model in `src/providers.ts`, with reasoning efforts `low/medium/high`; reasoning arrives in `reasoning_content` and is already handled by `src/openai-compat.ts`.
 - Existing requests send the key as both `Authorization: Bearer` and `api-subscription-key`, plus `x-session-affinity`.
-- Structured output / JSON-schema parameters were not verified here; the Intent module uses a forced-tool / strict-JSON path unless the docs confirm native JSON schema support.
+- Structured output / JSON-schema parameters were not verified here. Voice input and spoken replies use only the REST speech-to-text and text-to-speech endpoints above.
 
 ## Provider smoke
 
@@ -59,8 +44,7 @@ Run 25 December 2026 with the local saved Sarvam key (never committed). The spee
 | -- | -- |
 | Hindi TTS `bulbul:v3` (`shubh`) → WAV (82,834 bytes) → STT `saaras:v4` codemix `hi-IN` | `"नमस्ते, यह एक छोटा परीक्षण है।"` (exact round-trip) |
 | Marathi TTS `bulbul:v3` → WAV (101,650 bytes) → STT `saaras:v4` codemix `mr-IN` | `"नमस्कार, ही एक छोटी चाचणी आहे."` (exact round-trip) |
-| Translation `mayura:v1` `mr-IN` → `en-IN`: `"login ची फाइल बदल"` | `"Change the login file"` |
 
 This confirms `bulbul:v3` supports both Hindi and Marathi, and the REST STT limit was respected with the clip duration passed from the WAV size.
 
-Five real tasks on `sarvam-105b` through the existing `exec` code tool passed 5/5 in 15.0 s total; the per-task table is in `docs/BENCHMARK.md` under "Provider smoke". No keys or recordings are stored in the repository.
+No keys or recordings are stored in the repository.

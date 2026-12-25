@@ -17,23 +17,14 @@ after(async () => {
 const paths = (name: string) => getConfigPaths({ SHEYNA_HOME: path.join(root, name) }, path.join(root, "user"));
 
 describe("voice settings in config.json", () => {
-  it("saves, loads and validates language, routes and teach level", async () => {
+  it("saves, loads and validates language and spoken replies", async () => {
     const p = paths("one");
     assert.deepEqual(await loadVoiceSettings(p), {});
-    await saveVoiceSettings(p, {
-      lang: "mr-IN",
-      routes: { "sarvam/sarvam-105b": "english", "openai/gpt-4.1": "native", "bad key": "native", "x/y": "weird" as never },
-      teachLevel: "intermediate",
-    });
-    const loaded = await loadVoiceSettings(p);
-    assert.deepEqual(loaded, {
-      lang: "mr-IN",
-      routes: { "sarvam/sarvam-105b": "english", "openai/gpt-4.1": "native" },
-      teachLevel: "intermediate",
-    });
-    // Language is kept as a language code, invalid values are dropped on load.
+    await saveVoiceSettings(p, { lang: "mr-IN", tts: true });
+    assert.deepEqual(await loadVoiceSettings(p), { lang: "mr-IN", tts: true });
     const config = await loadConfig(p);
     assert.equal(config?.voice?.lang, "mr-IN");
+    assert.equal(config?.voice?.tts, true);
     assert.equal(config?.defaultModel, undefined);
   });
 
@@ -49,11 +40,11 @@ describe("voice settings in config.json", () => {
     });
     await saveDefaultModel(p, { provider: "sarvam", model: "sarvam-105b" });
     await saveVoiceSettings(p, { lang: "hi-IN" });
-    await saveVoiceSettings(p, { lang: "hi-IN", routes: { "sarvam/sarvam-105b": "english" } });
+    await saveVoiceSettings(p, { lang: "hi-IN", tts: true });
     const config = await loadConfig(p);
     assert.equal(config?.providers?.["sarvam"]?.model, "sarvam-105b");
     assert.deepEqual(config?.defaultModel, { provider: "sarvam", model: "sarvam-105b" });
-    assert.deepEqual(config?.voice, { lang: "hi-IN", routes: { "sarvam/sarvam-105b": "english" } });
+    assert.deepEqual(config?.voice, { lang: "hi-IN", tts: true });
 
     await saveVoiceSettings(p, {});
     const cleared = await loadConfig(p);
@@ -65,19 +56,20 @@ describe("voice settings in config.json", () => {
     const p = paths("auto");
     await saveVoiceSettings(p, { lang: "auto" });
     assert.deepEqual(await loadVoiceSettings(p), { lang: "auto" });
-    // An explicit language still overrides it later.
     await saveVoiceSettings(p, { lang: "mr-IN" });
     assert.deepEqual(await loadVoiceSettings(p), { lang: "mr-IN" });
   });
 
-  it("ignores malformed voice sections", async () => {
+  it("ignores malformed and legacy voice sections", async () => {
     const p = paths("three");
     await fsp.mkdir(p.home, { recursive: true });
     await fsp.writeFile(
       path.join(p.home, "config.json"),
-      JSON.stringify({ voice: { lang: "fr-FR", routes: { "a/b": "nope", "c/d": "native" }, teachLevel: "expert" } }),
+      JSON.stringify({ voice: { lang: "fr-FR", routes: { "a/b": "native" }, teachLevel: "expert", tts: "yes" } }),
       "utf8",
     );
-    assert.deepEqual(await loadVoiceSettings(p), { routes: { "c/d": "native" } });
+    assert.deepEqual(await loadVoiceSettings(p), {});
+    await fsp.writeFile(path.join(p.home, "config.json"), JSON.stringify({ voice: { lang: "hi-IN", routes: { "a/b": "native" }, teachLevel: "beginner", tts: true } }), "utf8");
+    assert.deepEqual(await loadVoiceSettings(p), { lang: "hi-IN", tts: true });
   });
 });

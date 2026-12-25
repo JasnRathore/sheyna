@@ -1,9 +1,6 @@
 /**
- * Protect code, paths, commands, error text and repo terms while translating.
- *
- * Protected spans become placeholders before translation and are restored after.
- * If the translated text lost or duplicated any placeholder, restoration returns
- * null and the caller must use the original text instead.
+ * Identify code, paths, commands, error text and repo terms in spoken input.
+ * The term resolver keeps these spans intact.
  */
 
 const CODE_FENCE = /```[\s\S]*?```/g;
@@ -29,7 +26,7 @@ interface Span {
 export interface ProtectedText {
   /** Text with protected spans replaced by placeholders. */
   masked: string;
-  /** The protected spans, in placeholder order. */
+  /** The protected spans in order. */
   tokens: string[];
 }
 
@@ -80,67 +77,4 @@ export function protectText(text: string, terms: readonly string[] = []): Protec
   return { masked: out, tokens };
 }
 
-/**
- * Restore placeholders into translated text. Returns null when any placeholder
- * is missing or appears more than once, so the caller discards the translation.
- */
-export function restoreText(translated: string, protectedText: ProtectedText): string | null {
-  if (protectedText.tokens.length === 0) return translated;
-  let out = translated;
-  for (let i = 0; i < protectedText.tokens.length; i++) {
-    const placeholder = placeholderFor(i);
-    const first = out.indexOf(placeholder);
-    if (first < 0) return null;
-    if (out.indexOf(placeholder, first + placeholder.length) >= 0) return null;
-    out = out.slice(0, first) + protectedText.tokens[i]! + out.slice(first + placeholder.length);
-  }
-  return out;
-}
 
-export interface TranslateWithProtectionOptions {
-  terms?: readonly string[];
-  translate: (masked: string) => Promise<string>;
-}
-
-export interface TranslateWithProtectionResult {
-  text: string;
-  /** True when the translation was discarded (translation failed or lost a placeholder). */
-  usedOriginal: boolean;
-  /** Spans that were protected (also useful for the term resolver). */
-  protected: string[];
-  reason?: "translation_failed" | "placeholder_lost";
-}
-
-/**
- * Translate text with protected spans, falling back to the original text when
- * the translator errors or drops a placeholder. Never throws.
- */
-export async function translateWithProtection(
-  text: string,
-  opts: TranslateWithProtectionOptions,
-): Promise<TranslateWithProtectionResult> {
-  const protectedText = protectText(text, opts.terms ?? []);
-  if (protectedText.tokens.length === 0 && protectedText.masked === text) {
-    try {
-      const translated = (await opts.translate(text)).trim();
-      if (translated.length === 0) return { text, usedOriginal: true, protected: [], reason: "translation_failed" };
-      return { text: translated, usedOriginal: false, protected: [] };
-    } catch {
-      return { text, usedOriginal: true, protected: [], reason: "translation_failed" };
-    }
-  }
-  let translated: string;
-  try {
-    translated = (await opts.translate(protectedText.masked)).trim();
-  } catch {
-    return { text, usedOriginal: true, protected: protectedText.tokens, reason: "translation_failed" };
-  }
-  if (translated.length === 0) {
-    return { text, usedOriginal: true, protected: protectedText.tokens, reason: "translation_failed" };
-  }
-  const restored = restoreText(translated, protectedText);
-  if (restored === null) {
-    return { text, usedOriginal: true, protected: protectedText.tokens, reason: "placeholder_lost" };
-  }
-  return { text: restored, usedOriginal: false, protected: protectedText.tokens };
-}

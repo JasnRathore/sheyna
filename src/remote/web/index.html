@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#161616" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>sheyna</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <section id="pair-screen" class="pair-screen hidden">
+      <img class="pair-logo" src="/icon-192.png" alt="" width="72" height="72" />
+      <h1>Connect to sheyna</h1>
+      <p id="pair-message" class="muted center">Enter the pairing code shown on your computer.</p>
+      <form id="pair-form" class="pair-form">
+        <input id="pair-code" class="pair-code" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="12" placeholder="ABCD-EFGH" aria-label="Pairing code" />
+        <button type="submit" class="btn primary">Pair device</button>
+      </form>
+      <p class="muted center small">Run <code>sheyna remote on</code> on your computer, then scan the QR code or open its link.</p>
+    </section>
+
+    <section id="main-screen" class="screen hidden">
+      <header class="topbar">
+        <button id="menu-btn" class="icon-btn" aria-label="Open sessions">☰</button>
+        <img class="top-logo" src="/icon-192.png" alt="" width="28" height="28" />
+        <div class="title-wrap">
+          <div id="session-title" class="session-title">sheyna</div>
+          <div id="workspace" class="workspace"></div>
+        </div>
+        <button id="tts-btn" class="icon-btn tts-btn" aria-label="Read replies aloud" aria-pressed="false">🔊</button>
+      </header>
+      <div id="conn-banner" class="banner hidden"></div>
+      <main id="timeline" class="timeline"></main>
+      <button id="latest-btn" class="latest hidden">↓ Latest</button>
+
+      <div id="composer-wrap" class="composer-wrap">
+        <div id="prompt-card" class="prompt-card hidden"></div>
+        <div id="voice-chips" class="voice-chips hidden"></div>
+        <div id="voice-status" class="voice-status hidden"></div>
+        <form id="composer" class="composer">
+          <textarea id="input" class="input" rows="1" placeholder="Describe a task, or type / for commands" aria-label="Message" autocomplete="off"></textarea>
+          <div class="composer-row">
+            <button type="button" id="lang-btn" class="chip" aria-label="Voice language">Auto</button>
+            <button type="button" id="mode-btn" class="chip" aria-label="Permission mode">Mode</button>
+            <button type="button" id="model-btn" class="chip model-chip" aria-label="Model">Model</button>
+            <span class="grow"></span>
+            <button type="button" id="mic-btn" class="icon-btn mic" aria-label="Hold to talk">🎤</button>
+            <button type="button" id="stop-btn" class="icon-btn stop hidden" aria-label="Stop task">■</button>
+            <button type="submit" id="send-btn" class="icon-btn send" aria-label="Send">↑</button>
+          </div>
+          <div id="composer-status" class="composer-status"></div>
+        </form>
+      </div>
+
+      <div id="drawer-backdrop" class="backdrop hidden"></div>
+      <aside id="drawer" class="drawer hidden" aria-label="Sessions">
+        <div class="drawer-head">
+          <strong>Sessions</strong>
+          <button id="new-session-btn" class="btn small">＋ New</button>
+        </div>
+        <div id="drawer-content" class="drawer-content"></div>
+        <div class="drawer-foot">
+          <button class="btn small" data-action="review">Review changes</button>
+        </div>
+      </aside>
+
+      <div id="sheet-backdrop" class="backdrop hidden"></div>
+      <section id="sheet" class="sheet hidden" aria-live="polite">
+        <div id="sheet-content"></div>
+      </section>
+    </section>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>

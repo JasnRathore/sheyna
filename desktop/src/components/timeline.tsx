@@ -1,11 +1,10 @@
-import { Check, ChevronRight, CircleAlert, FileText, LoaderCircle, FileDiff, Paperclip, Sparkles, SquareTerminal, Wrench } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, FileText, LoaderCircle, FileDiff, Paperclip, Sparkles, Square, SquareTerminal, Volume2, Wrench } from "lucide-react";
 import { motion } from "motion/react";
 import { memo, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { VoicePlanCard, VoiceResultCard, type VoiceRequest } from "@/components/voice";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { fileName } from "@/bridge";
 import { cn } from "@/lib/utils";
@@ -147,13 +146,13 @@ function Skills({ skills }: { skills: SkillEntry[] }) {
   );
 }
 
-type VoiceTimelineProps = {
-  request: VoiceRequest;
-  onVoiceCorrect: (text: string) => void;
-  onClosePlan: (planId: string) => void;
+type TimelineProps = {
+  ttsEnabled?: boolean;
+  speakingItemId?: number | null;
+  onSpeakReply?: (itemId: number, text: string) => void;
 };
 
-function Entry({ item, request, onVoiceCorrect, onClosePlan }: { item: Item } & VoiceTimelineProps) {
+function Entry({ item, ttsEnabled, speakingItemId, onSpeakReply }: { item: Item } & TimelineProps) {
   switch (item.kind) {
     case "user":
       return (
@@ -172,17 +171,28 @@ function Entry({ item, request, onVoiceCorrect, onClosePlan }: { item: Item } & 
           <div className="whitespace-pre-wrap">{item.text}</div>
         </div>
       );
-    case "assistant":
+    case "assistant": {
+      const speaking = ttsEnabled === true && speakingItemId === item.id;
       return (
-        <div className="prose-chat">
-          {/* Links and images stay inert so model output cannot navigate or load anything. */}
-          <Markdown remarkPlugins={[remarkGfm]} components={{
-            pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-            a: ({ children, href }) => <span className="text-brand" title={href}>{children}</span>,
-            img: ({ alt }) => <span>{alt}</span>,
-          }}>{item.text}</Markdown>
+        <div className="flex items-start gap-1.5">
+          <div className="prose-chat min-w-0 flex-1">
+            {/* Links and images stay inert so model output cannot navigate or load anything. */}
+            <Markdown remarkPlugins={[remarkGfm]} components={{
+              pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+              a: ({ children, href }) => <span className="text-brand" title={href}>{children}</span>,
+              img: ({ alt }) => <span>{alt}</span>,
+            }}>{item.text}</Markdown>
+          </div>
+          {ttsEnabled === true && onSpeakReply && (
+            <Button size="icon" variant={speaking ? "secondary" : "ghost"} className="text-muted-foreground mt-0.5 size-7 shrink-0"
+              title={speaking ? "Stop speaking" : "Read aloud"} aria-label={speaking ? "Stop speaking" : "Read reply aloud"}
+              aria-pressed={speaking} onClick={() => onSpeakReply(item.id, item.text)}>
+              {speaking ? <Square className="size-3.5" /> : <Volume2 className="size-3.5" />}
+            </Button>
+          )}
         </div>
       );
+    }
     case "note":
       return <div className={cn("text-muted-foreground text-xs whitespace-pre-wrap", item.level === "warning" && "text-warn", item.level === "error" && "text-destructive border-destructive/40 rounded-lg border px-3 py-2")}>{item.text}</div>;
     case "section":
@@ -193,15 +203,11 @@ function Entry({ item, request, onVoiceCorrect, onClosePlan }: { item: Item } & 
       return <Skills skills={item.skills} />;
     case "step":
       return <Step rows={item.rows} done={item.done} />;
-    case "voicePlan":
-      return <VoicePlanCard item={item} request={request} onClose={onClosePlan} onCorrect={onVoiceCorrect} />;
-    case "voiceResult":
-      return <VoiceResultCard item={item} request={request} />;
   }
 }
 
-export const TimelineItem = memo(({ item, request, onVoiceCorrect, onClosePlan }: { item: Item } & VoiceTimelineProps) => (
+export const TimelineItem = memo(({ item, ttsEnabled, speakingItemId, onSpeakReply }: { item: Item } & TimelineProps) => (
   <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, ease: "easeOut" }}>
-    <Entry item={item} request={request} onVoiceCorrect={onVoiceCorrect} onClosePlan={onClosePlan} />
+    <Entry item={item} ttsEnabled={ttsEnabled} speakingItemId={speakingItemId} onSpeakReply={onSpeakReply} />
   </motion.div>
 ));

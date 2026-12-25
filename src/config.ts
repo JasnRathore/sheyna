@@ -3,7 +3,7 @@ import { envVar, isHermeticTest, isLoopbackUrl } from "./env.js";
 import { promises as fsp } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Lang, ModelProfile } from "./voice/types.js";
+import type { Lang } from "./voice/types.js";
 import { isLang } from "./voice/types.js";
 import {
   OPENAI_BASE_URL,
@@ -33,17 +33,13 @@ export interface ModelSelection {
   model: string;
 }
 
-/** Voice harness settings shared by the desktop app and TUI. */
+/** Voice input and spoken reply settings shared by the desktop app and remote clients. */
 export interface VoiceSettings {
-  /** Language the student picked for the voice session (hi-IN, mr-IN or en-IN), or "auto" to detect each message. */
+  /** Language picked for speech input (hi-IN, mr-IN or en-IN), or "auto" to detect each message. */
   lang?: Lang | "auto";
-  /** Per-model input routing, keyed by "provider/model". Missing entries use the provider default. */
-  routes?: Record<string, ModelProfile["input"]>;
-  /** Teach-mode level; beginner unless changed. */
-  teachLevel?: "beginner" | "intermediate";
+  /** Read completed assistant replies aloud. Off unless the user enables it. */
+  tts?: boolean;
 }
-
-export const VOICE_ROUTE_KEY_RE = /^[^/]+\/.+$/;
 
 export interface StoredConfig {
   /** Named provider connections: name to profile. */
@@ -56,7 +52,7 @@ export interface StoredConfig {
   updateUrl?: string;
   /** Settling and session list behavior. */
   sessionSettings?: SessionSettings;
-  /** Voice harness language and routing preferences. */
+  /** Voice input language and opt-in spoken reply preferences. */
   voice?: VoiceSettings;
 }
 
@@ -746,15 +742,7 @@ function parseVoiceSettings(raw: unknown): VoiceSettings | null {
   const o = raw as Record<string, unknown>;
   const out: VoiceSettings = {};
   if (isLang(o["lang"]) || o["lang"] === "auto") out.lang = o["lang"];
-  if (o["teachLevel"] === "beginner" || o["teachLevel"] === "intermediate") out.teachLevel = o["teachLevel"];
-  const routesRaw = o["routes"];
-  if (routesRaw !== null && typeof routesRaw === "object" && !Array.isArray(routesRaw)) {
-    const routes: Record<string, ModelProfile["input"]> = {};
-    for (const [key, value] of Object.entries(routesRaw as Record<string, unknown>)) {
-      if (VOICE_ROUTE_KEY_RE.test(key) && (value === "native" || value === "english")) routes[key] = value;
-    }
-    if (Object.keys(routes).length > 0) out.routes = routes;
-  }
+  if (typeof o["tts"] === "boolean") out.tts = o["tts"];
   return Object.keys(out).length > 0 ? out : null;
 }
 
@@ -1043,13 +1031,13 @@ export async function saveDefaultModel(paths: ConfigPaths, selection: ModelSelec
   });
 }
 
-/** Load voice harness settings; defaults to no language hint, no route overrides and beginner level. */
+/** Load voice settings; defaults to auto language detection and spoken replies off. */
 export async function loadVoiceSettings(paths: ConfigPaths): Promise<VoiceSettings> {
   const config = await loadConfig(paths);
   return config?.voice ?? {};
 }
 
-/** Replace the saved voice harness settings. */
+/** Replace the saved voice settings. */
 export async function saveVoiceSettings(paths: ConfigPaths, settings: VoiceSettings): Promise<VoiceSettings> {
   const clean = parseVoiceSettings(settings) ?? {};
   await withConfigLock(paths, async () => {

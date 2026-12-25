@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { build } from "esbuild";
+import { buildRemoteUi } from "./build-remote-ui.mjs";
 
 const root = process.cwd();
 const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
@@ -24,6 +25,7 @@ const workerBuild = await build({
 });
 const sandboxWorkerSource = workerBuild.outputFiles?.[0]?.text ?? "";
 if (sandboxWorkerSource.length === 0) throw new Error("Could not bundle the sandbox worker.");
+const { assets: remoteAssets } = await buildRemoteUi(root);
 
 await build({
   entryPoints: [path.join(root, "src", "cli.ts")],
@@ -35,6 +37,7 @@ await build({
   define: {
     __SHEYNA_VERSION__: JSON.stringify(version),
     __SHEYNA_SANDBOX_WORKER_SOURCE__: JSON.stringify(sandboxWorkerSource),
+    __SHEYNA_REMOTE_ASSETS__: JSON.stringify(remoteAssets),
   },
   legalComments: "none",
   logLevel: "info",

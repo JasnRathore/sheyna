@@ -63,6 +63,15 @@ export function App() {
   const [reopenLast, setReopenLast] = useState(() => { try { return localStorage.getItem("reopenLast") !== "0"; } catch { return true; } });
   const [startMinimized, setStartMinimized] = useState(() => { try { return localStorage.getItem("startMinimized") === "1"; } catch { return false; } });
   const [addingProvider, setAddingProvider] = useState(false);
+  const [voiceSettings, setVoiceSettings] = useState<{ lang?: string; tts?: boolean }>({});
+  const [speakingItemId, setSpeakingItemId] = useState<number | null>(null);
+  const [replySpeechError, setReplySpeechError] = useState<string | null>(null);
+  const voiceSettingsRef = useRef(voiceSettings);
+  voiceSettingsRef.current = voiceSettings;
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const speakingRef = useRef<{ key: number; itemId: number } | null>(null);
+  const speechErrorShownRef = useRef(false);
+  const syncedRef = useRef(new Set<number>());
   const scroll = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [away, setAway] = useState(false);
@@ -84,6 +93,64 @@ export function App() {
   const postTo = (key: number, message: object) => {
     void tauri().core.invoke("send", { session: key, line: JSON.stringify(message) })
       .catch((e) => dispatch({ type: "bridge", key, event: { type: "note", level: "error", text: String(e) } }));
+  };
+  const stopSpeaking = () => {
+    if (audioRef.current !== null) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (speakingRef.current !== null) {
+      speakingRef.current = null;
+      setSpeakingItemId(null);
+    }
+  };
+  // Read one completed reply aloud through the gated voiceSpeak RPC. Clicking the same reply stops it.
+  const speakReplyFor = (key: number, itemId: number, text: string) => {
+    if (speakingRef.current?.key === key && speakingRef.current.itemId === itemId) {
+      stopSpeaking();
+      return;
+    }
+    if (voiceSettingsRef.current.tts !== true || text.trim().length === 0) return;
+    stopSpeaking();
+    setReplySpeechError(null);
+    speakingRef.current = { key, itemId };
+    setSpeakingItemId(itemId);
+    const id = ++nextRequest.current;
+    rpcWaiters.current.set(id, {
+      helper: key,
+      resolve: (value) => {
+        if (speakingRef.current?.key !== key || speakingRef.current.itemId !== itemId) return;
+        const res = value as { audio?: string; mime?: string };
+        if (typeof res.audio !== "string" || typeof res.mime !== "string") {
+          stopSpeaking();
+          setReplySpeechError("Spoken reply returned no audio.");
+          return;
+        }
+        speechErrorShownRef.current = false;
+        const audio = new Audio(`data:${res.mime};base64,${res.audio}`);
+        audioRef.current = audio;
+        audio.onended = () => {
+          if (speakingRef.current?.key === key && speakingRef.current.itemId === itemId) stopSpeaking();
+        };
+        audio.onerror = () => {
+          if (speakingRef.current?.key === key && speakingRef.current.itemId === itemId) stopSpeaking();
+          setReplySpeechError("Audio playback failed. Use the speaker button on the reply to try again.");
+        };
+        void audio.play().catch(() => {
+          if (speakingRef.current?.key === key && speakingRef.current.itemId === itemId) stopSpeaking();
+          setReplySpeechError("Audio could not start. Use the speaker button on the reply to play it.");
+        });
+      },
+      reject: (err) => {
+        if (speakingRef.current?.key === key && speakingRef.current.itemId === itemId) stopSpeaking();
+        if (/nothing to speak/i.test(err.message)) return;
+        if (!speechErrorShownRef.current) {
+          speechErrorShownRef.current = true;
+          setReplySpeechError(err.message);
+        }
+      },
+    });
+    postTo(key, { type: "request", id, method: "voiceSpeak", params: { text, lang: voiceSettingsRef.current.lang ?? "auto" } });
   };
   const liveBridge = (): number | null => {
     const current = storeRef.current;
@@ -324,6 +391,11 @@ export function App() {
     started.current ??= (async () => {
       await tauri().event.listen("bridge", ({ payload: [id, line] }) => {
         const event = JSON.parse(line) as BridgeEvent;
+        if (event.type === "synced") syncedRef.current.add(id);
+        if (event.type === "exit") syncedRef.current.delete(id);
+        if (event.type === "busy" || event.type === "user" || event.type === "exit") {
+          if (speakingRef.current?.key === id) stopSpeaking();
+        }
         if (event.type === "response" && typeof event.id === "number" && transcriptWaiters.current.has(event.id)) {
           const waiter = transcriptWaiters.current.get(event.id)!;
           transcriptWaiters.current.delete(event.id);
@@ -348,7 +420,22 @@ export function App() {
           else waiter.resolve(event.result);
           return;
         }
+        // Completed live assistant replies are read aloud only when TTS is enabled.
+        let spoken: { itemId: number; text: string } | null = null;
+        const liveSynced = syncedRef.current.has(id);
+        const activeNow = storeRef.current.active === id;
+        if (liveSynced && activeNow && voiceSettingsRef.current.tts === true) {
+          if (event.type === "assistant" && typeof event.text === "string") {
+            const sessionNow = storeRef.current.sessions[id];
+            if (sessionNow !== undefined) spoken = { itemId: sessionNow.state.nextId, text: event.text };
+          } else if (event.type === "textEnd") {
+            const sessionNow = storeRef.current.sessions[id];
+            const last = sessionNow?.state.items.at(-1);
+            if (last?.kind === "assistant" && last.text.trim().length > 0) spoken = { itemId: last.id, text: last.text };
+          }
+        }
         dispatch({ type: "bridge", key: id, event });
+        if (spoken !== null) speakReplyFor(id, spoken.itemId, spoken.text);
         if (event.type === "catalog") {
           const queued = pendingSends.current.get(id);
           if (queued) {
@@ -360,6 +447,7 @@ export function App() {
         if (event.type === "exit") {
           waking.current.delete(id);
           pendingSends.current.delete(id);
+          syncedRef.current.delete(id);
           for (const [requestId, waiter] of transcriptWaiters.current) {
             if (waiter.helper !== id) continue;
             transcriptWaiters.current.delete(requestId);
@@ -406,6 +494,23 @@ export function App() {
       } catch {}
     })();
   }, []);
+
+  // Load voice settings once a bridge is available.
+  useEffect(() => {
+    let alive = true;
+    void bridgeRequest<{ lang?: string; tts?: boolean }>("voiceSettings")
+      .then((settings) => { if (alive) setVoiceSettings(settings); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  // Stop audio when switching sessions or turning TTS off.
+  useEffect(() => {
+    stopSpeaking();
+    setReplySpeechError(null);
+    speechErrorShownRef.current = false;
+  }, [activeKey, voiceSettings.tts]);
+  useEffect(() => () => stopSpeaking(), []);
 
   useEffect(() => {
     const focus = () => {
@@ -549,9 +654,9 @@ export function App() {
                 <TimelineItem
                   key={item.id}
                   item={item}
-                  request={bridgeRequest}
-                  onVoiceCorrect={(value) => setCompletion({ line: value })}
-                  onClosePlan={(planId) => { if (activeKey !== null) dispatch({ type: "bridge", key: activeKey, event: { type: "voicePlanClosed", planId } }); }}
+                  ttsEnabled={voiceSettings.tts === true}
+                  speakingItemId={speakingItemId}
+                  onSpeakReply={(itemId, text) => { if (activeKey !== null) speakReplyFor(activeKey, itemId, text); }}
                 />
               ))}</div>
             )}
@@ -577,17 +682,9 @@ export function App() {
               send={send}
               command={command}
               request={bridgeRequest}
-              onVoicePlan={(plan) => {
-                if (activeKey === null) return;
-                const event: BridgeEvent = {
-                  type: "voicePlan",
-                  id: plan.id,
-                  lang: plan.lang,
-                  intent: plan.intent,
-                  text: plan.text,
-                };
-                dispatch({ type: "bridge", key: activeKey, event });
-              }}
+              voiceSettings={voiceSettings}
+              onVoiceSettingsChange={setVoiceSettings}
+              replySpeechError={replySpeechError}
             />
           </div>}
           {settingsOpen && state.question && (

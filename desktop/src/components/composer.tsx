@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronsUpDown, GraduationCap, LoaderCircle, Mic, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, ChevronsUpDown, LoaderCircle, Mic, Paperclip, Square, Volume2, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -29,21 +29,13 @@ const PAUSE_MS = 250;
 
 const EFFORTS: [string, string][] = [["low", "Low"], ["medium", "Medium"], ["high", "High"]];
 
-type VoicePlanPayload = {
-  id: string;
-  lang: string;
-  intent: { kind: "edit" | "explain"; summary: string; files: string[] };
-  text: string;
-};
-
 type Ambiguity = {
-  text: string;
   phrase: string;
   key: string;
   candidates: { term: string; kind: string; path?: string }[];
-  /** True when the question interrupted a send, so keeping the words carries on sending. */
-  send: boolean;
 };
+
+type VoiceSettings = { lang?: string; tts?: boolean };
 
 type Props = {
   state: State;
@@ -55,10 +47,12 @@ type Props = {
   send: (m: object) => void;
   command: (text: string) => void;
   request: <T>(method: string, params?: Record<string, unknown>) => Promise<T>;
-  onVoicePlan: (plan: VoicePlanPayload) => void;
+  voiceSettings: VoiceSettings;
+  onVoiceSettingsChange: (settings: VoiceSettings) => void;
+  replySpeechError?: string | null;
 };
 
-export function Composer({ state, cwd, savedId, history, completion, suggestions, send, command, request, onVoicePlan }: Props) {
+export function Composer({ state, cwd, savedId, history, completion, suggestions, send, command, request, voiceSettings, onVoiceSettingsChange, replySpeechError }: Props) {
   const draftKey = desktopDraftKey({ sessionId: savedId, saved: Boolean(savedId), workspace: cwd });
   const prevDraftKey = useRef(draftKey);
   const [text, setText] = useState(() => readDesktopDraft(draftKey));
@@ -70,16 +64,13 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
   const nextAttachment = useRef(1);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [dragging, setDragging] = useState(false);
-  // Voice / learn mode: hold-to-talk plus the term resolver, plan confirmation and explanation pipeline.
-  const [lang, setLang] = useState("auto");
-  const [voiceOn, setVoiceOn] = useState(() => { try { return localStorage.getItem("voiceOn") === "1"; } catch { return false; } });
+  // Voice input: hold-to-talk with repo term resolutions shown as chips.
+  const [lang, setLang] = useState<string>(() => voiceSettings.lang === "auto" || voiceSettings.lang === "hi-IN" || voiceSettings.lang === "mr-IN" || voiceSettings.lang === "en-IN" ? voiceSettings.lang : "auto");
+  const [savingTts, setSavingTts] = useState(false);
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
-  const [voiceBusy, setVoiceBusy] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [ambiguity, setAmbiguity] = useState<Ambiguity | null>(null);
-  // Answers for the current draft: phrase key -> chosen term, or "" to keep the words.
-  const choices = useRef<Record<string, string>>({});
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const startedAt = useRef(0);
@@ -192,7 +183,6 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
       return;
     }
     setText(readDesktopDraft(draftKey));
-    choices.current = {};
     setAmbiguity(null);
   }, [draftKey]);
   const accept = (choice: { line: string; cursor: number }) => {
@@ -204,64 +194,23 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
   };
 
   useEffect(() => {
-    let alive = true;
-    void request<{ lang?: string }>("voiceSettings")
-      .then((settings) => { if (alive && typeof settings.lang === "string") setLang(settings.lang); })
-      .catch(() => {});
-    return () => {
-      alive = false;
-      if (capTimer.current !== null) clearTimeout(capTimer.current);
-      recorder.current?.stream.getTracks().forEach((track) => track.stop());
-    };
+    if (voiceSettings.lang === "auto" || voiceSettings.lang === "hi-IN" || voiceSettings.lang === "mr-IN" || voiceSettings.lang === "en-IN") setLang(voiceSettings.lang);
+  }, [voiceSettings.lang]);
+
+  useEffect(() => () => {
+    if (capTimer.current !== null) clearTimeout(capTimer.current);
+    recorder.current?.stream.getTracks().forEach((track) => track.stop());
   }, []);
 
-  const prepareVoice = async (raw: string) => {
-    setVoiceBusy(true);
-    setVoiceError(null);
-    try {
-      const res = await request<{
-        status: "ambiguous" | "confirm";
-        lang?: string;
-        phrase?: string;
-        key?: string;
-        candidates?: { term: string; kind: string; path?: string }[];
-        id?: string;
-        intent?: { kind: "edit" | "explain"; summary: string; files: string[] };
-      }>("voicePrepare", {
-        text: raw,
-        lang,
-        ...(Object.keys(choices.current).length > 0 ? { choices: choices.current } : {}),
-      });
-      if (res.status === "ambiguous" && res.phrase !== undefined && res.candidates !== undefined) {
-        setAmbiguity({ text: raw, phrase: res.phrase, key: res.key ?? res.phrase.toLowerCase(), candidates: res.candidates, send: true });
-        return;
-      }
-      setAmbiguity(null);
-      if (res.status === "confirm" && res.id !== undefined && res.intent !== undefined) {
-        choices.current = {};
-        edit("");
-        if (res.intent.kind === "edit") onVoicePlan({ id: res.id, lang: res.lang ?? lang, intent: res.intent, text: raw });
-        else await request("voiceApprove", { id: res.id, choice: "yes" });
-      }
-    } catch (err) {
-      setVoiceError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setVoiceBusy(false);
-    }
-  };
-
   const pickCandidate = (term: string) => {
-    if (!ambiguity || !text.trim()) return;
-    choices.current[ambiguity.key] = term;
-    void prepareVoice(text);
+    if (!ambiguity) return;
+    const escaped = ambiguity.phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const next = text.replace(new RegExp(escaped, "gi"), term);
+    edit(next);
+    setAmbiguity(null);
   };
 
-  const keepWords = () => {
-    if (!ambiguity) return;
-    choices.current[ambiguity.key] = "";
-    setAmbiguity(null);
-    if (ambiguity.send && text.trim()) void prepareVoice(text);
-  };
+  const keepWords = () => setAmbiguity(null);
 
   const transcribe = async (blob: Blob, durationSeconds: number) => {
     setTranscribing(true);
@@ -279,12 +228,11 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
         key?: string;
         candidates?: { term: string; kind: string; path?: string }[];
       }>("voiceTranscribe", { audio: btoa(binary), mime: blob.type || "audio/webm", lang, durationSeconds });
-      choices.current = {};
       if (res.transcript) edit(res.transcript);
       // In Auto mode keep detecting each message; only fill in a blank/saved choice.
       if (typeof res.lang === "string" && lang !== "auto") setLang(res.lang);
       if (Array.isArray(res.ambiguous) && res.ambiguous.length > 0 && res.phrase !== undefined && res.candidates !== undefined) {
-        setAmbiguity({ text: res.transcript, phrase: res.phrase, key: res.key ?? res.phrase.toLowerCase(), candidates: res.candidates, send: false });
+        setAmbiguity({ phrase: res.phrase, key: res.key ?? res.phrase.toLowerCase(), candidates: res.candidates });
       } else setAmbiguity(null);
     } catch (err) {
       setVoiceError(err instanceof Error ? err.message : String(err));
@@ -303,7 +251,7 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
   };
 
   const startRecording = async () => {
-    if (recording || transcribing || voiceBusy) return;
+    if (recording || transcribing) return;
     setVoiceError(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -329,9 +277,28 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
       setRecording(true);
       // Sarvam's REST speech-to-text takes up to 30 seconds; stop the recorder at the limit.
       capTimer.current = setTimeout(() => stopRecording(), 30_000);
+      setAmbiguity(null);
     } catch (err) {
       setRecording(false);
       setVoiceError("Microphone unavailable: " + (err instanceof Error ? err.message : String(err)) + ". You can still type.");
+    }
+  };
+
+  const saveVoice = async (patch: VoiceSettings) => {
+    const next = await request<VoiceSettings>("saveVoiceSettings", patch);
+    onVoiceSettingsChange(next);
+    return next;
+  };
+
+  const toggleTts = async () => {
+    if (savingTts) return;
+    setSavingTts(true);
+    try {
+      await saveVoice({ tts: !voiceSettings.tts });
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingTts(false);
     }
   };
 
@@ -366,14 +333,6 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
       : attachments.every((a) => a.kind === "pasted")
         ? attachments.length === 1 ? "See the attached image." : "See the attached images."
         : attachments.length === 1 ? "See the attached file." : "See the attached files.";
-    if (voiceOn && !message.startsWith("/") && attachments.length === 0) {
-      history.push(message);
-      recall.current = null;
-      setVoiceError(null);
-      setAmbiguity(null);
-      void prepareVoice(message);
-      return;
-    }
     send({
       type: "submit",
       text: message,
@@ -381,6 +340,7 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
     });
     history.push(message);
     recall.current = null;
+    setAmbiguity(null);
     edit("");
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -483,27 +443,27 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
             {held && <span className="text-muted-foreground text-xs">Attachments can be sent when this task finishes.</span>}
           </div>
         )}
-        {(recording || transcribing || voiceBusy) && (
+        {(recording || transcribing) && (
           <div className="text-muted-foreground flex items-center gap-2 px-2 pt-1 pb-1 text-xs">
             <LoaderCircle className="text-brand size-3.5 animate-spin" />
-            {recording ? "Listening… release to transcribe (up to 30 s)" : transcribing ? "Transcribing…" : "Preparing the plan…"}
+            {recording ? "Listening… release to transcribe (up to 30 s)" : "Transcribing…"}
           </div>
         )}
-        {voiceError !== null && <div className="text-destructive px-2 pt-1 pb-1 text-xs whitespace-pre-wrap">{voiceError}</div>}
-        {voiceOn && ambiguity !== null && (
+        {(voiceError ?? replySpeechError) !== null && <div className="text-destructive px-2 pt-1 pb-1 text-xs whitespace-pre-wrap">{voiceError ?? replySpeechError}</div>}
+        {ambiguity !== null && (
           <div className="bg-muted/40 mx-2 mb-1 rounded-lg border p-2 text-xs">
             <div className="mb-1.5">Which repo term did you mean by “{ambiguity.phrase}”?</div>
             <div className="flex flex-wrap gap-1.5">
               {ambiguity.candidates.map((candidate) => (
-                <Button key={candidate.term} size="sm" variant="outline" className="h-7 font-mono text-xs" disabled={voiceBusy} onClick={() => pickCandidate(candidate.term)}>
+                <Button key={candidate.term} size="sm" variant="outline" className="h-7 font-mono text-xs" onClick={() => pickCandidate(candidate.term)}>
                   {candidate.term}
                 </Button>
               ))}
-              <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={voiceBusy} onClick={keepWords}>Keep my words</Button>
+              <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={keepWords}>Keep my words</Button>
             </div>
           </div>
         )}
-        <Textarea onPaste={onPaste} ref={input} rows={1} value={text} placeholder={state.busy ? "Add a follow-up. It runs after this task." : voiceOn ? "Speak or type in Hindi, Marathi, English or Hinglish, then confirm the plan" : "Describe a task, or type / for commands, @ for files"} aria-label="Message"
+        <Textarea onPaste={onPaste} ref={input} rows={1} value={text} placeholder={state.busy ? "Add a follow-up. It runs after this task." : "Describe a task, or type / for commands, @ for files"} aria-label="Message"
           className="max-h-52 min-h-10 resize-none border-0 bg-transparent px-2 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
           onChange={(e) => edit(e.target.value, e.target.selectionStart)} onSelect={(e) => setCaret(e.currentTarget.selectionStart)} onKeyDown={onKeyDown} />
         <div className="flex flex-wrap items-center gap-1.5">
@@ -542,13 +502,13 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
           </Stepper>
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
             {state.queued > 0 && <Badge variant="secondary">{state.queued} queued</Badge>}
-            <Button variant={voiceOn ? "secondary" : "ghost"} size="sm" className={cn("text-muted-foreground h-7 gap-1 px-2 text-xs", voiceOn && "text-foreground")}
-              title="Learn mode: speak or type, confirm the plan, then get an explanation and teach mode" aria-label="Toggle learn mode" aria-pressed={voiceOn}
-              onClick={() => { const next = !voiceOn; setVoiceOn(next); try { localStorage.setItem("voiceOn", next ? "1" : "0"); } catch {} }}>
-              <GraduationCap className="size-3.5" />Learn
+            <Button variant={voiceSettings.tts === true ? "secondary" : "ghost"} size="icon" className={cn("text-muted-foreground size-7", voiceSettings.tts === true && "text-foreground")}
+              title={voiceSettings.tts === true ? "Spoken replies are on. Click to turn off." : "Read replies aloud"}
+              aria-label="Read replies aloud" aria-pressed={voiceSettings.tts === true} disabled={savingTts}
+              onClick={() => void toggleTts()}>
+              <Volume2 className="size-3.5" />
             </Button>
-            <span className="bg-border mx-0.5 h-4 w-px" aria-hidden />
-            <Select value={lang} onValueChange={(value) => { setLang(value); void request("saveVoiceSettings", { lang: value }).catch(() => {}); }}>
+            <Select value={lang} onValueChange={(value) => { setLang(value); void saveVoice({ lang: value }).catch((err) => setVoiceError(err instanceof Error ? err.message : String(err))); }}>
               <SelectTrigger size="sm" aria-label="Voice language" title="Voice language (Auto detects Hindi, Marathi or English for each message)" className="text-muted-foreground h-7 border-0 bg-transparent text-xs shadow-none dark:bg-transparent">
                 <span>{lang === "auto" ? "Auto" : lang === "mr-IN" ? "मराठी" : lang === "hi-IN" ? "हिन्दी" : "English"}</span>
               </SelectTrigger>
@@ -560,7 +520,7 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
               </SelectContent>
             </Select>
             <Button variant={recording ? "default" : "secondary"} size="icon" className="size-8 rounded-full"
-              title={recording ? "Release to transcribe" : "Hold to talk"} aria-label="Hold to talk" disabled={transcribing || voiceBusy}
+              title={recording ? "Release to transcribe" : "Hold to talk"} aria-label="Hold to talk" disabled={transcribing}
               onPointerDown={(e) => { e.preventDefault(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch {} void startRecording(); }}
               onPointerUp={() => stopRecording()}
               onPointerCancel={() => stopRecording()}

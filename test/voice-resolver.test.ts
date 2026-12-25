@@ -11,7 +11,7 @@ import {
   type Glossary,
 } from "../src/voice/glossary.js";
 import { detectLang, phoneticSkeleton, resolveUtterance, transliterateDevanagari, withChoice } from "../src/voice/match.js";
-import { protectText, placeholderFor, restoreText, translateWithProtection } from "../src/voice/protect.js";
+import { protectText, placeholderFor } from "../src/voice/protect.js";
 
 let root = "";
 let glossary: Glossary;
@@ -266,52 +266,5 @@ describe("placeholder protection", () => {
     assert.ok(!masked.masked.includes("npm test"));
     assert.ok(!masked.masked.includes("TypeError:"));
     assert.ok(masked.masked.includes(placeholderFor(0)));
-    const restored = restoreText("बदलें " + masked.masked, masked);
-    assert.equal(restored, "बदलें " + text);
-  });
-
-  it("returns the translated text with placeholders restored", async () => {
-    const out = await translateWithProtection("change `getUser` in src/userService.ts", {
-      terms: ["getUser", "src/userService.ts"],
-      translate: async (masked) => "बदलें " + masked,
-    });
-    assert.equal(out.usedOriginal, false);
-    assert.equal(out.text, "बदलें change `getUser` in src/userService.ts");
-  });
-
-  it("discards a translation that lost a placeholder", async () => {
-    const out = await translateWithProtection("change src/userService.ts", {
-      translate: async () => "बदलें", // dropped every placeholder
-    });
-    assert.equal(out.usedOriginal, true);
-    assert.equal(out.reason, "placeholder_lost");
-    assert.equal(out.text, "change src/userService.ts");
-  });
-
-  it("discards a translation that duplicated a placeholder", async () => {
-    const out = await translateWithProtection("open src/userService.ts", {
-      translate: async (masked) => `${masked} ${masked}`,
-    });
-    assert.equal(out.usedOriginal, true);
-    assert.equal(out.reason, "placeholder_lost");
-  });
-
-  it("falls back to the original when the translator throws or returns empty text", async () => {
-    const threw = await translateWithProtection("hello world", {
-      translate: async () => {
-        throw new Error("offline");
-      },
-    });
-    assert.equal(threw.usedOriginal, true);
-    assert.equal(threw.reason, "translation_failed");
-    assert.equal(threw.text, "hello world");
-    const empty = await translateWithProtection("hello world", { translate: async () => "   " });
-    assert.equal(empty.usedOriginal, true);
-    assert.equal(empty.text, "hello world");
-  });
-
-  it("restores nothing and keeps the translation when there are no protected spans", async () => {
-    const out = await translateWithProtection("hello world", { translate: async () => "नमस्ते दुनिया" });
-    assert.deepEqual(out, { text: "नमस्ते दुनिया", usedOriginal: false, protected: [] });
   });
 });

@@ -1,5 +1,5 @@
 /**
- * Sarvam speech, translation and text-to-speech client (backend only).
+ * Sarvam speech-to-text and text-to-speech client (backend only).
  *
  * Chat already lives in src/openai-compat.ts on https://api.sarvam.ai/v2.
  * These endpoints live on https://api.sarvam.ai and authenticate with the
@@ -15,10 +15,8 @@ import { isLang } from "./types.js";
 
 export const SARVAM_API_ORIGIN = "https://api.sarvam.ai";
 export const SARVAM_STT_MODEL = "saaras:v4";
-export const SARVAM_TRANSLATE_MODEL = "mayura:v1";
 export const SARVAM_TTS_MODEL = "bulbul:v3";
 export const SARVAM_STT_MAX_SECONDS = 30;
-export const SARVAM_TRANSLATE_MAX_CHARS = 1000;
 export const SARVAM_TTS_MAX_CHARS = 2500;
 export const SARVAM_STT_MAX_KEYTERMS = 50;
 export const SARVAM_KEYTERM_MAX_CHARS = 64;
@@ -149,18 +147,6 @@ export interface Transcription {
   languageProbability?: number | null;
 }
 
-export interface TranslateOptions {
-  from: Lang;
-  to: Lang;
-  mode?: "formal" | "modern-colloquial" | "classic-colloquial" | "code-mixed";
-  signal?: AbortSignal;
-}
-
-export interface Translation {
-  text: string;
-  sourceLanguageCode: string;
-}
-
 export interface SpeakOptions {
   lang: Lang;
   /** bulbul:v3 speaker name. Default "shubh". */
@@ -281,37 +267,6 @@ export class SarvamSpeechClient {
       languageCode,
       ...(typeof probability === "number" ? { languageProbability: probability } : {}),
     };
-  }
-
-  /** POST /translate with mayura:v1 (short text, up to 1000 characters). */
-  async translate(text: string, opts: TranslateOptions): Promise<Translation> {
-    const input = text.trim();
-    if (input.length === 0) throw new SarvamSpeechError("invalid", "There is no text to translate.");
-    if (input.length > SARVAM_TRANSLATE_MAX_CHARS) {
-      throw new SarvamSpeechError(
-        "too_long",
-        `Text is ${input.length} characters; Sarvam translation takes up to ${SARVAM_TRANSLATE_MAX_CHARS} characters per request.`,
-      );
-    }
-    if (!isLang(opts.from)) throw new SarvamSpeechError("invalid", `Unsupported source language: ${String(opts.from)}`);
-    if (!isLang(opts.to)) throw new SarvamSpeechError("invalid", `Unsupported target language: ${String(opts.to)}`);
-    const json = await this.requestJson("/translate", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        input,
-        source_language_code: opts.from,
-        target_language_code: opts.to,
-        model: SARVAM_TRANSLATE_MODEL,
-        mode: opts.mode ?? "formal",
-        numerals_format: "international",
-      }),
-      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-    });
-    const translated = json["translated_text"];
-    if (typeof translated !== "string") throw new SarvamSpeechError("protocol", "Sarvam returned no translation.");
-    const source = typeof json["source_language_code"] === "string" ? json["source_language_code"] : opts.from;
-    return { text: translated, sourceLanguageCode: source };
   }
 
   /** POST /text-to-speech with bulbul:v3, returning decoded WAV audio. */

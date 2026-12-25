@@ -18,19 +18,17 @@ sheyna keeps the conversation history locally and sends the full message list to
 - Desktop app (Tauri + React) with sessions, approvals, changes review, settings and provider management.
 - Self-updater, `sheyna doctor` diagnostics and a background session daemon for `--tui`.
 
-## Voice / learn mode
+## Voice input and spoken replies
 
-Speak or type in Hindi, Marathi or mixed English; sheyna turns the request into a confirmed plan, runs it through the existing `exec` code tool, explains the change in your language, asks one teach-mode question and reads a short summary aloud. The design doc lives in the Sheyna Linear project; the code is in `src/voice/`.
+Voice input lives in the composer. Pick **Auto** / हिन्दी / मराठी / English, hold the mic button to talk (up to 30 s), and edit the transcript before sending. **Auto** detects the language per message with Sarvam's `language_code` detection. Speech is transcribed with `saaras:v4` in codemix mode, repo terms are resolved to their canonical names (ambiguous terms show chips), and the request goes through the normal agent loop, permission mode and approval cards.
 
-- **Desktop (primary surface):** in the composer pick **Auto** / हिन्दी / मराठी / English, toggle **Learn** (turning it on automatically after a mic recording), hold the mic button to talk (up to 30 s), or type. The transcript is editable before sending. **Auto** detects the language per message: speech uses Sarvam's `language_code` detection; typed Hinglish/romanized Hindi or Marathi is classified from script and word markers (grammar words like `mujhe`, `karna`, `mala`, `ahe`). Picking a language pins it instead.
-- **Flow:** term resolver (repo glossary, ambiguity question if two terms are close) → language router (Sarvam models get the original text; other models get an English brief with code/paths/commands protected) → Intent confirmation card in your language (**Yes / Correct / Cancel**; no files change before yes) → existing agent loop + code tool under a locked write policy → diff + explanation in your language → spoken 2-3 sentence summary via `bulbul:v3` (never reads code) → teach mode (one question, hint first, then explanation, Skip always available, beginner/intermediate) → **Undo this change** in one action.
-- **Reply language can differ from what you spoke.** Speak or type in Hindi/Marathi and ask for the reply elsewhere in the same message: `reply in English`, `explain in English`, `Hinglish में बताओ`, `reply in hinglish`, `marathi madhe sanga`, `हिंदी में जवाब दो`. The plan summary, explanation, teach mode and spoken summary follow that reply language; the input is still resolved and routed in the language you spoke. The requested reply language is remembered for the rest of the conversation (including follow-ups that do not repeat it, and resumed sessions), until you ask for another one or start a new conversation. Hinglish replies mix Hindi (Devanagari) with English code words and are spoken with the Hindi voice.
-- **Explain-only requests** skip confirmation and run read-only; the policy blocks every write.
-- **Safety:** writes are limited to the approved files (anything else asks again), file access is confined to the project folder even through symlinks, and deleting files, installing packages, network access and git-history changes each need their own approval in a voice turn. Repo text is wrapped as untrusted data.
-- **TUI:** `/voice [on|off|auto|hi|mr|en]` sends typed input through the same resolver, confirmation and policy (no microphone, text-only output).
-- **Sarvam setup:** speech/translation/TTS reuse the active key of your Sarvam provider profile (or `SARVAM_API_KEY`), sent as `api-subscription-key`. `saaras:v4` (codemix) transcribes, `mayura:v1` translates English-route inputs, `bulbul:v3` speaks Hindi and Marathi (both verified 25 Dec 2026).
+Assistant replies can be read aloud with Sarvam `bulbul:v3`. Spoken replies are **off by default**: turn on the speaker button in the composer to save `voice.tts: true` in `~/.sheyna/config.json`. Only completed replies from the active live session are read; replayed history is never spoken, code blocks and Markdown syntax are stripped, text is capped at 2500 characters, and playback can be stopped or replayed per reply. Hinglish replies use the Hindi voice.
 
-Docs: [`docs/SURVEY.md`](docs/SURVEY.md) (codebase map), [`docs/SARVAM.md`](docs/SARVAM.md) (verified API shapes, limits and smoke results), [`docs/BENCHMARK.md`](docs/BENCHMARK.md), [`docs/DEMO.md`](docs/DEMO.md) (90-second demo script).
+Reply language requests such as `reply in English`, `explain in English`, `Hinglish में बताओ` or `marathi madhe sanga` are remembered for the conversation for both typed and spoken messages.
+
+Sarvam speech and TTS reuse the active key of your Sarvam provider profile (or `SARVAM_API_KEY`), sent as `api-subscription-key`.
+
+Docs: [`docs/SURVEY.md`](docs/SURVEY.md) (codebase map), [`docs/SARVAM.md`](docs/SARVAM.md) (verified API shapes, limits and smoke results), [`docs/DEMO.md`](docs/DEMO.md).
 
 Try it with a beta build: install as below, add your Sarvam key in Settings → Providers (or set `SARVAM_API_KEY`), open `benchmarks/sample-repo` (a small app with a failing login check) and ask in your language. Report issues with the **Beta feedback** issue template; never paste API keys.
 
@@ -276,6 +274,34 @@ Context usage is estimated from message sizes at about 3.5 characters per token.
 - `AGENTS.md` or `CLAUDE.md` in the workspace root and `~/.sheyna/AGENTS.md` provide project instructions.
 - API keys are stored in plain text in `~/.sheyna/config.json` (mode 0600 where supported). Treat that file like a password. Use `SHEYNA_HOME` to move the data folder.
 
+## Remote access over Tailscale (Android)
+
+Use sheyna on your PC from an Android phone with Tailscale. The daemon serves a small mobile web app on a loopback port; `tailscale serve` publishes it over HTTPS on your tailnet only. Nothing is exposed to the public internet and Funnel is not used.
+
+```text
+sheyna remote on                 # start remote access, print URL, code and QR
+sheyna remote status             # daemon, Tailscale, URL and paired devices
+sheyna remote pair               # create another one-time pairing code
+sheyna remote devices            # list paired devices
+sheyna remote revoke <id|all>    # revoke one device or all of them
+sheyna remote off                # stop remote access and remove the Serve handler
+```
+
+Setup:
+
+1. Install Tailscale on the PC and Android phone and sign in to the same tailnet. Enable HTTPS certificates for the tailnet in the Tailscale admin console if prompted.
+2. Run `sheyna remote on` on the PC. It prints a pairing URL, code and terminal QR (add `--https-port 8443` if 443 is already used).
+3. On Android, keep Tailscale connected, scan the QR or open the URL in Chrome, and enter the pairing code once. Use Chrome's **Add to Home screen** to install it as a PWA.
+4. Use the mobile app to browse running and saved sessions, send prompts, answer approvals, switch model and mode, review changes, hold the mic to dictate, and enable spoken replies. Keep the PC awake and Tailscale connected.
+
+Security notes:
+
+- The remote listener binds only to `127.0.0.1`. Tailscale Serve terminates HTTPS for your MagicDNS name.
+- Pairing codes are single-use, expire after 10 minutes and are rate limited. Each paired device gets a random token stored only as a SHA-256 hash in `~/.sheyna/remote.json`; the browser keeps it in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie.
+- The desktop bearer token never leaves the PC. A paired device controls sheyna as you, so revoke devices you no longer use with `sheyna remote devices` / `sheyna remote revoke`.
+- The daemon stays alive while remote access is on. After a reboot, run `sheyna remote status` and `sheyna remote on` again if the URL does not answer.
+- Remote web assets are bundled into the CLI and standalone executable; `npm run build:remote` builds them for source dev runs.
+
 ## Desktop app
 
 The desktop app is a Tauri window with a React UI (`desktop/src`).
@@ -351,12 +377,13 @@ src/doctor.ts          doctor command
 src/sessions.ts        transcripts, message sidecars and settling
 src/daemon.ts          background session daemon
 src/bridge.ts          JSON-lines protocol for the desktop app
-src/voice/             shared voice core (Sarvam speech, glossary, term resolver, router, intent, policy, explainer, teach mode)
+src/voice/             speech input, term resolver, reply language preference, spoken replies
+src/remote/            Tailscale remote daemon gateway, pairing, commands and mobile PWA
 desktop/               Tauri + React desktop app
-docs/                  survey, Sarvam notes, benchmark, demo script
-benchmarks/            sample repo, task set and voice benchmark harness
+docs/                  survey, Sarvam notes, demo script
+benchmarks/            sample repo and task set
 ```
 
 ## Contributing
 
-Issues and pull requests are welcome. Run `npm run typecheck` and `npm run test:ci` before opening a PR; desktop changes should also pass `npm --prefix desktop run web:build`. Voice work lives in `src/voice/` (shared core) and is wired through `src/cli.ts` bridge RPCs and `desktop/src/components/composer.tsx` + `voice.tsx`. Add API shapes only from the official docs (`docs/SARVAM.md` records what was verified and when). Never commit keys, `.env` files or personal recordings. Feature ideas and bugs: open an issue (beta testers can use the **Beta feedback** template).
+Issues and pull requests are welcome. Run `npm run typecheck` and `npm run test:ci` before opening a PR; desktop changes should also pass `npm --prefix desktop run web:build`. Add API shapes only from the official docs (`docs/SARVAM.md` records what was verified and when). Never commit keys, `.env` files or personal recordings. Feature ideas and bugs: open an issue.

@@ -1,6 +1,6 @@
 # Codebase survey
 
-Written 25 December 2026 against commit `1616d3f` ("Model-first selection, multiple keys per provider, opencode-style turn loop"). This is the map the voice harness is built on; see `docs/SARVAM.md` for the speech/translation/TTS API notes and the design doc in Linear (Sheyna project) for the feature spec.
+Written 25 December 2026 against commit `1616d3f` ("Model-first selection, multiple keys per provider, opencode-style turn loop"). See `docs/SARVAM.md` for speech and TTS API notes and the Linear Sheyna project for feature specs.
 
 ## Running and testing
 
@@ -75,24 +75,10 @@ Both front ends drive the same CLI backend and differ only in their `Ui` and `Pr
 - `desktop/src/state.ts` reduces `BridgeEvent`s into UI state (`items`, `question`, `catalog`, `busy`, ...). `desktop/src/App.tsx` composes `Sidebar`, transcript `Timeline`, `PromptCard`, `Composer`, `Review`, and `SettingsView`. `desktop/src/bridge.ts` is the typed client.
 - The TUI builds on `src/tui-core.ts` / OpenTUI rendering; it shares commands, sessions, permissions and the agent loop with the bridge path.
 
-## Mapping the voice harness onto this
+## Voice input, spoken replies and remote access
 
-| Design-doc module | Lands in | Builds on |
-| -- | -- | -- |
-| Shared voice core | `src/voice/*` | imported by `src/cli.ts` (TUI + bridge host); desktop reaches it via new bridge RPCs/events |
-| Sarvam speech/translate/TTS | `src/voice/sarvam-speech.ts` | active key of the Sarvam profile (`activeKeyValue`, `resolveProvider`), `api-subscription-key` header, `defaultWebFetch`/injectable fetch |
-| Voice input | desktop `composer.tsx` + bridge RPC `voiceTranscribe` | existing `submit` path and `question` cards; typed input untouched |
-| Term resolver | `src/voice/glossary.ts`, `match.ts`, `protect.ts` | `src/fileindex.ts`, `src/mentions.ts`, project file listing |
-| Language router | `src/voice/router.ts` + config `voice` settings | existing `(provider, model)` selection / `defaultModel` |
-| Intent confirmation | `src/voice/intent.ts`, `confirm.ts` | `ChatClient`, bridge `question` + `PromptCard`, `applyPermissions` |
-| Safety | `src/voice/session.ts` + `permissions.ts`/`approval.ts` wrappers | existing permission modes, rules, approvers, workspace-confined fs tools |
-| Explainer / teach / speech | `src/voice/explain.ts`, `teach.ts`, `speech.ts` | `SnapshotStore`, `changes`, TTS via `sarvam-speech.ts`, bridge events |
-| Undo | `src/voice/session.ts` + existing rewind | `SnapshotStore`/rewind in `src/cli.ts` |
-
-### Conflicts with the original doc and the smallest change chosen
-
-1. **"Shared core package"** — the repo is one package. Chosen: `src/voice/` module inside `sheyna-cli`; desktop calls it through the existing bridge host; no new package or build target.
-2. **"Add Sarvam as a provider"** — already done (`sarvam-105b`, `/v2`, reasoning, multi-key). Chosen: only add speech/translate/TTS in `src/voice/sarvam-speech.ts`; chat and the agent loop are untouched.
-3. **"All providers use API keys from the environment"** — keys live in provider profiles and/or env, with multiple keys per provider and rotation. Chosen: speech reuses the active key of the Sarvam profile (env `SARVAM_API_KEY` still overrides), no separate speech key.
-4. **Intent-level approval vs per-call approval** — existing approval is per write/shell call. Chosen: intent confirmation gates the turn, then a locked voice-session policy in `applyPermissions` allows writes only to approved files and keeps separate prompts for delete/install/network/git-history.
-5. **Sarvam STT limit** — REST endpoint is 30 s. Chosen: the recorder stops at 30 s and the backend rejects longer clips with a clear error.
+- `src/voice/sarvam-speech.ts` holds speech-to-text (`saaras:v4`) and text-to-speech (`bulbul:v3`) clients. Speech and TTS reuse the active key of the Sarvam profile (`api-subscription-key`).
+- `src/voice/glossary.ts`, `match.ts`, `protect.ts` resolve spoken repo terms. The desktop composer and mobile PWA call `voiceTranscribe` through the bridge host and show ambiguity chips.
+- Voice input goes straight into the normal `submit` path, permission modes and approval cards. There is no separate plan or teach pipeline.
+- `src/voice/reply-speech.ts` strips code and Markdown and caps reply text before TTS. `voiceSpeak` refuses calls unless `voice.tts` is enabled in config. Desktop and mobile play completed live replies only.
+- `src/remote/` adds the daemon's loopback remote listener, pairing and device state (`~/.sheyna/remote.json`), Tailscale Serve integration (`sheyna remote`), and the mobile PWA assets. The browser reuses `/v1/attach`, `/v1/sessions/:id/events` and `/v1/clients/:id/input`; remote `/v1/*` uses a paired device cookie, while local clients keep the bearer token.

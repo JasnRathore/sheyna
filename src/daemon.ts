@@ -20,6 +20,20 @@ import {
   type CliRuntimeMode,
 } from "./cli-runtime.js";
 import { promptNotificationMessage, sendNotification } from "./notify.js";
+import { loadRemoteAssets, type RemoteAssets } from "./remote/assets.js";
+import {
+  addRemoteDevice,
+  loadRemoteState,
+  PairingStore,
+  parseCookies,
+  publicDevices,
+  REMOTE_COOKIE,
+  remoteCookieHeader,
+  revokeDevices,
+  saveRemoteState,
+  verifyDeviceToken,
+  type RemoteState,
+} from "./remote/state.js";
 
 export const DAEMON_PROTOCOL = 1;
 const DAEMON_FILE = "daemon.json";
@@ -223,13 +237,19 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<void> {
   let info: DaemonInfo | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
+  const pairing = new PairingStore();
+  let remoteState: RemoteState = await loadRemoteState(paths);
+  let remoteAssets: RemoteAssets | null = null;
+  let remoteServer: http.Server | null = null;
+  let remotePort: number | null = null;
+  let remoteError: string | null = null;
 
   const scheduleIdleExit = (): void => {
     if (idleTimer !== undefined) clearTimeout(idleTimer);
     idleTimer = undefined;
-    if (stopped || sessions.size > 0 || clients.size > 0) return;
+    if (stopped || remoteState.enabled || sessions.size > 0 || clients.size > 0) return;
     idleTimer = setTimeout(() => {
-      if (sessions.size === 0 && clients.size === 0) void shutdown(0);
+      if (sessions.size === 0 && clients.size === 0 && !remoteState.enabled) void shutdown(0);
     }, idleExitMs);
   };
 
@@ -277,10 +297,17 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<void> {
         }
       }
     }
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-      server.closeAllConnections?.();
-    });
+    const servers = [server, ...(remoteServer !== null ? [remoteServer] : [])];
+    await Promise.all(
+      servers.map(
+        (srv) =>
+          new Promise<void>((resolve) => {
+            srv.close(() => resolve());
+            srv.closeAllConnections?.();
+          }),
+      ),
+    );
+    remoteServer = null;
     await cleanupFiles();
     process.exit(code);
   };
@@ -829,17 +856,223 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<void> {
     s.killTimer.unref?.();
   };
 
-  const server = http.createServer((req, res) => {
+  const jsonReply = (res: http.ServerResponse, status: number, value: unknown, headers: Record<string, string> = {}): void => {
+    const body = JSON.stringify(value);
+    res.writeHead(status, {
+      "content-type": "application/json",
+      "content-length": Buffer.byteLength(body),
+      ...headers,
+    });
+    res.end(body);
+  };
+
+  const sameOriginRequest = (req: http.IncomingMessage): boolean => {
+    const site = req.headers["sec-fetch-site"];
+    if (typeof site === "string") return site === "same-origin" || site === "none";
+    const origin = req.headers.origin;
+    if (typeof origin !== "string" || origin.length === 0) return true;
+    try {
+      const parsed = new URL(origin);
+      const host = (req.headers["x-forwarded-host"] ?? req.headers.host) as string | undefined;
+      return typeof host === "string" && parsed.host.toLowerCase() === host.toLowerCase();
+    } catch {
+      return false;
+    }
+  };
+
+  const remoteStatusPayload = () => ({
+    enabled: remoteState.enabled,
+    port: remotePort ?? remoteState.port,
+    httpsPort: remoteState.httpsPort,
+    running: remoteServer !== null,
+    devices: publicDevices(remoteState),
+    ...(pairing.activeUntil !== null ? { pairingExpiresAt: pairing.activeUntil } : {}),
+    ...(remoteError !== null ? { error: remoteError } : {}),
+  });
+
+  async function closeRemoteServer(): Promise<void> {
+    if (remoteServer === null) return;
+    const srv = remoteServer;
+    remoteServer = null;
+    remotePort = null;
+    await new Promise<void>((resolve) => {
+      srv.close(() => resolve());
+      srv.closeAllConnections?.();
+      const timer = setTimeout(resolve, 500);
+      timer.unref?.();
+    });
+  }
+
+  async function startRemoteServer(preferredPort: number): Promise<number> {
+    if (remoteAssets === null) remoteAssets = await loadRemoteAssets();
+    await closeRemoteServer();
+    const start = preferredPort > 0 ? preferredPort : 43110;
+    let lastError: unknown = new Error("Could not start the remote server.");
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const port = start + attempt;
+      if (port >= 65536) break;
+      const srv = http.createServer((req, res) => handleRemoteRequest(req, res));
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const onError = (err: Error) => reject(err);
+          srv.once("error", onError);
+          srv.listen(port, "127.0.0.1", () => {
+            srv.off("error", onError);
+            resolve();
+          });
+        });
+        remoteServer = srv;
+        remotePort = port;
+        remoteError = null;
+        return port;
+      } catch (err) {
+        lastError = err;
+        try {
+          srv.close();
+        } catch {
+          /* not listening */
+        }
+        if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE") break;
+      }
+    }
+    remoteError = lastError instanceof Error ? lastError.message : String(lastError);
+    throw lastError instanceof Error ? lastError : new Error("Could not start the remote server.");
+  }
+
+  function handleRemoteRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
     void (async () => {
       try {
-        const auth = req.headers.authorization ?? "";
-        if (!safeToken(auth, token)) {
+        const method = req.method ?? "";
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
+        const pathname = url.pathname;
+        if (pathname.startsWith("/v1/")) {
+          handleApiRequest(req, res, "remote");
+          return;
+        }
+        const cookie = parseCookies(req.headers.cookie)[REMOTE_COOKIE] ?? "";
+        if (method === "GET" && pathname === "/remote/session") {
+          const device = verifyDeviceToken(remoteState, cookie);
+          jsonReply(res, 200, device !== null ? { paired: true, device: { id: device.id, name: device.name } } : { paired: false });
+          return;
+        }
+        if (method === "POST" && pathname === "/remote/pair") {
+          if (!sameOriginRequest(req)) {
+            simpleError(res, 403, "Forbidden.");
+            return;
+          }
+          const body = await readJson(req);
+          if (!pairing.consume(String(body.code ?? ""))) {
+            simpleError(res, 401, "That pairing code is invalid or expired.");
+            return;
+          }
+          const rawName = typeof body.name === "string" ? body.name.trim() : "";
+          const ua = String(req.headers["user-agent"] ?? "");
+          const fallback = /android/i.test(ua) ? "Android device" : /iphone|ipad/i.test(ua) ? "iOS device" : "Browser";
+          const added = addRemoteDevice(remoteState, rawName.length > 0 ? rawName : fallback);
+          remoteState = await saveRemoteState(paths, added.state);
+          jsonReply(
+            res,
+            200,
+            { ok: true, device: { id: added.device.id, name: added.device.name } },
+            { "set-cookie": remoteCookieHeader(added.token) },
+          );
+          return;
+        }
+        if (method === "GET" || method === "HEAD") {
+          const route = pathname === "/" ? "/index.html" : pathname;
+          const asset = remoteAssets?.get(route);
+          if (asset !== undefined) {
+            const cache = /index\.html|app\.js|app\.css|manifest|sw\.js/.test(route) ? "no-cache" : "public, max-age=3600";
+            res.writeHead(200, {
+              "content-type": asset.contentType,
+              "content-length": asset.body.length,
+              "cache-control": cache,
+              "x-content-type-options": "nosniff",
+              "referrer-policy": "no-referrer",
+              "x-frame-options": "DENY",
+              "content-security-policy":
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+              "permissions-policy": "camera=(), geolocation=()",
+            });
+            if (method === "HEAD") res.end();
+            else res.end(asset.body);
+            return;
+          }
+        }
+        simpleError(res, 404, "Not found.");
+      } catch (err) {
+        if (!res.headersSent) simpleError(res, 400, err instanceof Error ? err.message : String(err));
+        else res.end();
+      }
+    })();
+  }
+
+  const handleApiRequest = (req: http.IncomingMessage, res: http.ServerResponse, mode: "local" | "remote" = "local"): void => {
+    void (async () => {
+      try {
+        if (mode === "remote") {
+          if ((req.method ?? "GET") !== "GET" && !sameOriginRequest(req)) {
+            simpleError(res, 403, "Forbidden.");
+            return;
+          }
+          const cookie = parseCookies(req.headers.cookie)[REMOTE_COOKIE] ?? "";
+          if (verifyDeviceToken(remoteState, cookie) === null) {
+            simpleError(res, 401, "Unauthorized.");
+            return;
+          }
+        } else if (!safeToken(req.headers.authorization ?? "", token)) {
           simpleError(res, 401, "Unauthorized.");
           return;
         }
         const method = req.method ?? "";
         const url = new URL(req.url ?? "/", "http://127.0.0.1");
         const pathname = url.pathname;
+
+        if (mode === "local" && method === "GET" && pathname === "/v1/remote/status") {
+          jsonReply(res, 200, remoteStatusPayload());
+          return;
+        }
+        if (mode === "local" && method === "POST" && pathname === "/v1/remote/enable") {
+          const body = await readJson(req);
+          const requestedPort =
+            typeof body.port === "number" && Number.isInteger(body.port) && body.port > 0 && body.port < 65536 ? body.port : remoteState.port;
+          const httpsPort =
+            typeof body.httpsPort === "number" && Number.isInteger(body.httpsPort) && body.httpsPort > 0 && body.httpsPort < 65536
+              ? body.httpsPort
+              : remoteState.httpsPort;
+          const actualPort = await startRemoteServer(requestedPort);
+          remoteState = await saveRemoteState(paths, { ...remoteState, enabled: true, port: actualPort, httpsPort });
+          if (idleTimer !== undefined) {
+            clearTimeout(idleTimer);
+            idleTimer = undefined;
+          }
+          jsonReply(res, 200, remoteStatusPayload());
+          return;
+        }
+        if (mode === "local" && method === "POST" && pathname === "/v1/remote/disable") {
+          remoteState = await saveRemoteState(paths, { ...remoteState, enabled: false });
+          pairing.clear();
+          await closeRemoteServer();
+          scheduleIdleExit();
+          jsonReply(res, 200, remoteStatusPayload());
+          return;
+        }
+        if (mode === "local" && method === "POST" && pathname === "/v1/remote/pair") {
+          if (!remoteState.enabled || remoteServer === null) throw new Error("Remote access is not enabled. Run `sheyna remote on` first.");
+          jsonReply(res, 200, pairing.issue());
+          return;
+        }
+        if (mode === "local" && method === "GET" && pathname === "/v1/remote/devices") {
+          jsonReply(res, 200, { devices: publicDevices(remoteState) });
+          return;
+        }
+        if (mode === "local" && method === "POST" && pathname === "/v1/remote/revoke") {
+          const body = await readJson(req);
+          const result = revokeDevices(remoteState, String(body.id ?? "all"));
+          remoteState = await saveRemoteState(paths, result.state);
+          jsonReply(res, 200, { removed: result.removed, devices: publicDevices(remoteState) });
+          return;
+        }
 
         if (method === "GET" && pathname === "/v1/health") {
           const body = JSON.stringify({ ok: true, protocol: DAEMON_PROTOCOL, pid: process.pid });
@@ -929,7 +1162,9 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<void> {
         else res.end();
       }
     })();
-  });
+  };
+
+  const server = http.createServer((req, res) => handleApiRequest(req, res, "local"));
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -950,6 +1185,14 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<void> {
     entry: cliEntry,
   };
   await writeDaemonInfo(files.info, info);
+  if (remoteState.enabled) {
+    try {
+      const port = await startRemoteServer(remoteState.port);
+      if (port !== remoteState.port) remoteState = await saveRemoteState(paths, { ...remoteState, port });
+    } catch {
+      /* remoteError carries the reason for `sheyna remote status` */
+    }
+  }
 
   const onSignal = (): void => {
     void shutdown(0);
@@ -1233,6 +1476,60 @@ export async function daemonSendInput(info: DaemonInfo, clientId: string, messag
 
 export async function daemonStopSession(info: DaemonInfo, sessionId: string): Promise<void> {
   await daemonJson<{ ok?: boolean }>(info, "POST", "/v1/sessions/" + encodeURIComponent(sessionId) + "/stop", {});
+}
+
+export interface DaemonRemoteStatus {
+  enabled: boolean;
+  port: number;
+  httpsPort: number;
+  running: boolean;
+  devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt?: string }>;
+  pairingExpiresAt?: string;
+  error?: string;
+}
+
+export async function daemonRemoteStatus(info: DaemonInfo): Promise<DaemonRemoteStatus> {
+  return await daemonJson<DaemonRemoteStatus>(info, "GET", "/v1/remote/status");
+}
+
+export async function daemonRemoteEnable(
+  info: DaemonInfo,
+  options: { port?: number; httpsPort?: number } = {},
+): Promise<DaemonRemoteStatus> {
+  return await daemonJson<DaemonRemoteStatus>(info, "POST", "/v1/remote/enable", {
+    ...(options.port !== undefined ? { port: options.port } : {}),
+    ...(options.httpsPort !== undefined ? { httpsPort: options.httpsPort } : {}),
+  });
+}
+
+export async function daemonRemoteDisable(info: DaemonInfo): Promise<DaemonRemoteStatus> {
+  return await daemonJson<DaemonRemoteStatus>(info, "POST", "/v1/remote/disable", {});
+}
+
+export async function daemonRemotePair(info: DaemonInfo): Promise<{ code: string; expiresAt: string }> {
+  return await daemonJson<{ code: string; expiresAt: string }>(info, "POST", "/v1/remote/pair", {});
+}
+
+export async function daemonRemoteDevices(
+  info: DaemonInfo,
+): Promise<{ devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt?: string }> }> {
+  return await daemonJson<{ devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt?: string }> }>(
+    info,
+    "GET",
+    "/v1/remote/devices",
+  );
+}
+
+export async function daemonRemoteRevoke(
+  info: DaemonInfo,
+  id: string,
+): Promise<{ removed: number; devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt?: string }> }> {
+  return await daemonJson<{ removed: number; devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt?: string }> }>(
+    info,
+    "POST",
+    "/v1/remote/revoke",
+    { id },
+  );
 }
 
 export interface DaemonEventStreamOptions {
