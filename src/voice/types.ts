@@ -17,6 +17,30 @@ export function languageName(lang: Lang): string {
   return lang === "hi-IN" ? "Hindi" : lang === "mr-IN" ? "Marathi" : "English";
 }
 
+/**
+ * The language a reply (plan summary, explanation, teach mode, spoken summary)
+ * is written in. `hinglish` is Hindi in Devanagari mixed naturally with English
+ * words — the way Indian students talk about code — so it also reads well with
+ * Sarvam's hi-IN voice.
+ */
+export type ReplyLang = Lang | "hinglish";
+
+export function isReplyLang(value: unknown): value is ReplyLang {
+  return isLang(value) || value === "hinglish";
+}
+
+export function replyLanguageName(reply: ReplyLang): string {
+  return reply === "hinglish" ? "Hinglish" : languageName(reply);
+}
+
+/** One-sentence instruction telling the model how to write its reply. */
+export function replyInstruction(reply: ReplyLang): string {
+  if (reply === "hinglish") {
+    return 'Write in Hinglish: Hindi in Devanagari mixed naturally with English words (for example "login check ठीक कर दिया है, अब test pass होता है"). Keep identifiers, file paths and programming terms in English.';
+  }
+  return `Write in ${languageName(reply)} (${reply}). Keep identifiers, file paths and programming terms in English.`;
+}
+
 /** A student's utterance after the term resolver ran over it. */
 export interface Utterance {
   /** What was said or typed, untouched. */

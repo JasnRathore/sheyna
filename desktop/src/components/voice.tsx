@@ -9,7 +9,7 @@ import type { Item } from "@/state";
 
 export type VoiceRequest = <T>(method: string, params?: Record<string, unknown>) => Promise<T>;
 
-const LANGUAGE_NAME: Record<string, string> = { "hi-IN": "हिन्दी", "mr-IN": "मराठी", "en-IN": "English" };
+const LANGUAGE_NAME: Record<string, string> = { "hi-IN": "हिन्दी", "mr-IN": "मराठी", "en-IN": "English", hinglish: "Hinglish" };
 const langLabel = (lang: string) => LANGUAGE_NAME[lang] ?? lang;
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const lines = (text: string) => text.replace(/\r/g, "").split("\n");
@@ -28,6 +28,8 @@ export function VoicePlanCard({
 }) {
   const [busy, setBusy] = useState<"yes" | "correct" | "cancel" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Hinglish uses the Hindi button labels (Yes/Correct/Cancel).
+  const labelLang = item.lang === "hinglish" ? "hi-IN" : item.lang;
   const decide = async (choice: "yes" | "correct" | "cancel") => {
     setBusy(choice);
     setError(null);
@@ -58,14 +60,14 @@ export function VoicePlanCard({
       {error && <p className="text-destructive mb-2 text-xs">{error}</p>}
       <div className="flex flex-wrap justify-end gap-1.5">
         <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void decide("cancel")}>
-          <X />{item.lang === "mr-IN" ? "रद्द करा" : item.lang === "hi-IN" ? "रद्द करें" : "Cancel"}
+          <X />{labelLang === "mr-IN" ? "रद्द करा" : labelLang === "hi-IN" ? "रद्द करें" : "Cancel"}
         </Button>
         <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void decide("correct")}>
-          <Pencil />{busy === "correct" ? "…" : item.lang === "mr-IN" ? "बदला" : item.lang === "hi-IN" ? "बदलें" : "Correct"}
+          <Pencil />{busy === "correct" ? "…" : labelLang === "mr-IN" ? "बदला" : labelLang === "hi-IN" ? "बदलें" : "Correct"}
         </Button>
         <Button size="sm" disabled={busy !== null} onClick={() => void decide("yes")}>
           {busy === "yes" ? <LoaderCircle className="animate-spin" /> : <Check />}
-          {item.lang === "mr-IN" ? "होय" : item.lang === "hi-IN" ? "हाँ" : "Yes"}
+          {labelLang === "mr-IN" ? "होय" : labelLang === "hi-IN" ? "हाँ" : "Yes"}
         </Button>
       </div>
     </div>

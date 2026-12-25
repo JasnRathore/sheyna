@@ -17,6 +17,7 @@ import {
   requestIntent,
   validateIntent,
 } from "../src/voice/intent.js";
+import { detectReplyPreference } from "../src/voice/reply.js";
 import { resolveModelProfile, routeUtterance } from "../src/voice/router.js";
 import {
   assertInsideWorkspace,
@@ -402,7 +403,7 @@ describe("explainer", () => {
     assert.ok(!result.spoken.includes("code"));
     assert.ok(result.spoken.split(/(?<=[.!।])\s+/).length <= 3);
     const system = String(seen[0]!.content);
-    assert.match(system, /student's language/);
+    assert.match(system, /reply language named below/);
     const user = String(seen[1]!.content);
     assert.match(user, /Marathi \(mr-IN\)/);
     assert.match(user, /src\/login\.ts/);
@@ -493,8 +494,71 @@ describe("teach mode", () => {
     const messages = teachFeedbackMessages({ lang: "hi-IN", diff: "d", level: "beginner", question: "q", answer: "a" });
     const system = String(messages[0]!.content);
     assert.match(system, /Never give scores/);
-    assert.match(system, /student's language/);
+    assert.match(system, /reply language named below/);
     const questionMsg = teachQuestionMessages({ lang: "hi-IN", diff: "d", level: "beginner" });
     assert.match(String(questionMsg[1]!.content), /Hindi \(hi-IN\)/);
+  });
+});
+
+describe("reply language preference (speak Hindi, reply in English or Hinglish)", () => {
+  it("detects how the student asked the reply to be written", () => {
+    assert.equal(detectReplyPreference("fix login check, reply in English"), "en-IN");
+    assert.equal(detectReplyPreference("explain in simple English"), "en-IN");
+    // The exact sentence from the desktop test: Hindi request asking for an English answer.
+    assert.equal(
+      detectReplyPreference("मेरे लिए जवाब ये respond कर रहे हैं English में कर even though मैं हिंदी में बोल रहा हूँ"),
+      "en-IN",
+    );
+    assert.equal(detectReplyPreference("login ठीक करो और Hinglish में समझाओ"), "hinglish");
+    assert.equal(detectReplyPreference("reply in hinglish"), "hinglish");
+    assert.equal(detectReplyPreference("mala login fix karaycha ahe, marathi madhe sanga"), "mr-IN");
+    assert.equal(detectReplyPreference("mujhe login fix karna hai, hindi me batao"), "hi-IN");
+    assert.equal(detectReplyPreference("login fix karo, हिंदी में बताओ"), "hi-IN");
+    assert.equal(detectReplyPreference("fix the login check"), undefined);
+    // Mentioning English without asking for the reply in it must not switch the reply language.
+    assert.equal(detectReplyPreference("the error message is in English"), undefined);
+  });
+
+  it("passes the reply language to the intent prompt even when the input language differs", async () => {
+    let seen: ChatMessage[] = [];
+    const result = await requestIntent(
+      async (messages) => {
+        seen = messages;
+        return '{"kind":"edit","summary":"Fix the login check in src/login.ts","files":["src/login.ts"]}';
+      },
+      { text: "login फाइल ठीक करो, reply in English", lang: "hi-IN", reply: "en-IN" },
+    );
+    assert.equal(result.intent.kind, "edit");
+    const system = String(seen[0]!.content);
+    assert.match(system, /The student writes and speaks Hindi \(hi-IN\)/);
+    assert.match(system, /Write in English \(en-IN\)/);
+    assert.match(system, /Write "summary" in the reply language: English/);
+
+    const hinglish = await requestIntent(
+      async (messages) => {
+        seen = messages;
+        return '{"kind":"edit","summary":"login check ठीक कर दूँगा","files":["src/login.ts"]}';
+      },
+      { text: "login check ठीक करो, Hinglish में बताओ", lang: "hi-IN", reply: "hinglish" },
+    );
+    assert.equal(hinglish.intent.kind, "edit");
+    assert.match(String(seen[0]!.content), /Write in Hinglish: Hindi in Devanagari mixed naturally with English words/);
+    assert.match(String(seen[0]!.content), /Write "summary" in the reply language: Hinglish/);
+  });
+
+  it("uses the reply language for the explanation, teach question and teach feedback", async () => {
+    const explained = explainMessages({ lang: "hi-IN", reply: "en-IN", diff: "diff --git a/x b/x" });
+    const explainUser = String(explained[1]!.content);
+    assert.match(explainUser, /Write in English \(en-IN\)/);
+    assert.ok(!explainUser.includes("Write in Hindi (hi-IN)"), "explanation follows the requested reply language");
+
+    const hinglish = explainMessages({ lang: "hi-IN", reply: "hinglish", diff: "diff" });
+    assert.match(String(hinglish[1]!.content), /Write in Hinglish/);
+
+    const question = teachQuestionMessages({ lang: "hi-IN", reply: "en-IN", diff: "d", level: "beginner" });
+    assert.match(String(question[1]!.content), /Write in English \(en-IN\)/);
+    const feedback = teachFeedbackMessages({ lang: "hi-IN", reply: "en-IN", diff: "d", level: "beginner", question: "q", answer: "a" });
+    assert.match(String(feedback[1]!.content), /Write in English \(en-IN\)/);
+    assert.ok(!String(feedback[1]!.content).includes("Write in Hindi (hi-IN)"));
   });
 });

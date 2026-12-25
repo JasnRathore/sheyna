@@ -132,7 +132,18 @@ import { runUpdateCommand } from "./update.js";
 import { cliRuntime, moduleFileUrl } from "./cli-runtime.js";
 import { createGlossaryCache, glossaryKeyterms, type Glossary } from "./voice/glossary.js";
 import { resolveUtterance } from "./voice/match.js";
-import { isLang, languageName, type Intent, type Lang, type ModelProfile, type Utterance } from "./voice/types.js";
+import {
+  isLang,
+  isReplyLang,
+  languageName,
+  replyInstruction,
+  type Intent,
+  type Lang,
+  type ModelProfile,
+  type ReplyLang,
+  type Utterance,
+} from "./voice/types.js";
+import { detectReplyPreference } from "./voice/reply.js";
 import { createSarvamSpeech, resolveSarvamKey, type SarvamSpeechClient } from "./voice/sarvam-speech.js";
 import { resolveModelProfile, routeUtterance, type RoutedInput, type TranslateFn } from "./voice/router.js";
 import { requestIntent } from "./voice/intent.js";
@@ -1187,14 +1198,17 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
     const voiceGlossary = createGlossaryCache(workspaceRoot);
     type PendingVoiceTurn = {
       id: string;
+      /** Language the student spoke/typed in (used for routing and translation). */
       lang: Lang;
+      /** Language the reply is written and spoken in (may be Hinglish or another language). */
+      reply: ReplyLang;
       original: string;
       intent: Intent;
       promptText: string;
       utterance: Utterance;
       routed: RoutedInput;
     };
-    type ArmedVoiceTurn = { policy: VoicePolicy; promptText: string; intent: Intent; lang: Lang };
+    type ArmedVoiceTurn = { policy: VoicePolicy; promptText: string; intent: Intent; lang: Lang; reply: ReplyLang };
     let pendingVoiceTurn: PendingVoiceTurn | null = null;
     let armedVoiceTurn: ArmedVoiceTurn | null = null;
     let tuiVoiceOn = false;
@@ -1251,7 +1265,11 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       | {
           status: "confirm";
           id: string;
-          lang: Lang;
+          /** Reply language (what the plan/explanation/spoken summary use). */
+          lang: ReplyLang;
+          reply: ReplyLang;
+          /** Input language the student spoke/typed in. */
+          inputLang: Lang;
           intent: Intent;
           utterance: Utterance;
           model: ModelProfile;
@@ -1281,10 +1299,13 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
           candidates: first.candidates,
         };
       }
+      // The student may speak Hindi but ask for an English/Hinglish reply ("reply in English").
+      const reply: ReplyLang = detectReplyPreference(text) ?? resolved.utterance.lang;
       const { intent } = await requestIntent(voiceComplete, {
         text: resolved.utterance.resolved,
         original: text,
         lang: resolved.utterance.lang,
+        reply,
         vocabulary: voiceVocabulary(glossary),
         ...(signal !== undefined ? { signal } : {}),
       });
@@ -1297,26 +1318,29 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       });
       const translate = profile.input === "english" ? await voiceTranslator() : undefined;
       const routed = await routeUtterance(resolved.utterance, profile, translate, signal);
-      const name = languageName(resolved.utterance.lang);
+      const replyName = reply === "hinglish" ? "Hinglish" : languageName(reply);
       const lines = [routed.text];
+      if (reply !== resolved.utterance.lang) lines.push(`Reply language: ${replyName}. ${replyInstruction(reply)}`);
       if (intent.kind === "edit") {
         lines.push(
           `Approved plan (the student already said yes; only these files may change): ${intent.files.join(", ")}.`,
-          `Make the smallest change that works and verify it if a test command exists. After your reply the student receives a short explanation in ${name}.`,
+          `Make the smallest change that works and verify it if a test command exists. Write your prose reply in ${replyName}; the student then receives a short explanation in ${replyName}.`,
         );
       } else {
         lines.push(
           "The student asked only for an explanation: do not modify, create or delete any file, and do not run commands that change anything. Read-only tools only.",
-          `Answer in ${name} (${resolved.utterance.lang}), keeping identifiers and programming terms in English.`,
+          `${replyInstruction(reply)} Answer in ${replyName}.`,
         );
       }
       const promptText = lines.join("\n\n");
       const id = randomUUID();
-      pendingVoiceTurn = { id, lang: resolved.utterance.lang, original: text, intent, promptText, utterance: resolved.utterance, routed };
+      pendingVoiceTurn = { id, lang: resolved.utterance.lang, reply, original: text, intent, promptText, utterance: resolved.utterance, routed };
       return {
         status: "confirm",
         id,
-        lang: resolved.utterance.lang,
+        lang: reply,
+        reply,
+        inputLang: resolved.utterance.lang,
         intent,
         utterance: resolved.utterance,
         model: profile,
@@ -1331,7 +1355,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         requestExtraWrite: async (req: ExtraWriteRequest) => askVoiceApproval(`Allow ${req.tool} on another file?\nFile: ${req.path}`),
         approveRisk: async (req: RiskRequest) => askVoiceApproval(`This needs its own approval (${req.categories.join(", ")}):\n${req.command}`),
       });
-      armedVoiceTurn = { policy, promptText: pending.promptText, intent: pending.intent, lang: pending.lang };
+      armedVoiceTurn = { policy, promptText: pending.promptText, intent: pending.intent, lang: pending.lang, reply: pending.reply };
     };
     /** Rebuilt for every new conversation so it reflects the mode and effort in force at that moment. */
     const buildInstructions = (): string => {
@@ -1886,6 +1910,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
           try {
             const explained = await explainChange(voiceComplete, {
               lang: voiceTurn.lang,
+              reply: voiceTurn.reply,
               diff:
                 changes.patch.length > 0
                   ? changes.patch
@@ -1897,7 +1922,9 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
               bridge.ui.event({
                 type: "voiceResult",
                 id: resultId,
-                lang: voiceTurn.lang,
+                lang: voiceTurn.reply,
+                reply: voiceTurn.reply,
+                inputLang: voiceTurn.lang,
                 files: voiceTurn.intent.files,
                 summary: voiceTurn.intent.summary,
                 explanation: explained.explanation,
@@ -1913,7 +1940,9 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
               bridge.ui.event({
                 type: "voiceResult",
                 id: resultId,
-                lang: voiceTurn.lang,
+                lang: voiceTurn.reply,
+                reply: voiceTurn.reply,
+                inputLang: voiceTurn.lang,
                 files: voiceTurn.intent.files,
                 summary: voiceTurn.intent.summary,
                 error: message,
@@ -3184,41 +3213,47 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         armVoiceTurn(pending);
         if (bridge !== null) {
           bridge.reader.submit(pending.original);
-          return { status: "submitted", id: pending.id, kind: pending.intent.kind, lang: pending.lang };
+          return { status: "submitted", id: pending.id, kind: pending.intent.kind, lang: pending.reply, reply: pending.reply, inputLang: pending.lang };
         }
-        return { status: "armed", id: pending.id, kind: pending.intent.kind, lang: pending.lang };
+        return { status: "armed", id: pending.id, kind: pending.intent.kind, lang: pending.reply, reply: pending.reply, inputLang: pending.lang };
       },
       voiceSpeak: async (params) => {
         const text = String(params.text ?? "").trim();
         if (text.length === 0) throw new Error("There is nothing to speak.");
         const speech = await sarvamSpeech();
         if (!speech.configured) throw new Error("No Sarvam API key for speech output.");
-        const lang = isLang(params.lang) ? params.lang : voiceLanguage();
+        // Hinglish summaries are Hindi mixed with English, so speak them with the Hindi voice.
+        const requested = params.lang;
+        const lang: Lang = requested === "hinglish" ? "hi-IN" : isLang(requested) ? requested : voiceLanguage();
         const audio = await speech.speak(text, { lang });
         return { audio: Buffer.from(audio.audio).toString("base64"), mime: audio.mime, lang };
       },
       voiceTeachQuestion: async (params) => {
         const diff = String(params.diff ?? "");
         if (diff.trim().length === 0) throw new Error("There is no change to ask about.");
-        const lang = isLang(params.lang) ? params.lang : voiceLanguage();
+        const reply: ReplyLang = isReplyLang(params.reply) ? params.reply : isReplyLang(params.lang) ? params.lang : voiceLanguage();
+        const lang: Lang = isLang(reply) ? reply : "hi-IN";
         const level: TeachLevel = params.level === "intermediate" ? "intermediate" : "beginner";
         const question = await buildTeachQuestion(voiceComplete, {
           lang,
+          reply,
           diff,
           level,
           ...(typeof params.explanation === "string" && params.explanation.length > 0 ? { explanation: params.explanation } : {}),
         });
-        return { question, lang, level };
+        return { question, lang: reply, reply, level };
       },
       voiceTeachFeedback: async (params) => {
         const diff = String(params.diff ?? "");
         const question = String(params.question ?? "").trim();
         const answer = String(params.answer ?? "").trim();
         if (diff.trim().length === 0 || question.length === 0 || answer.length === 0) throw new Error("Answer the question first.");
-        const lang = isLang(params.lang) ? params.lang : voiceLanguage();
+        const reply: ReplyLang = isReplyLang(params.reply) ? params.reply : isReplyLang(params.lang) ? params.lang : voiceLanguage();
+        const lang: Lang = isLang(reply) ? reply : "hi-IN";
         const level: TeachLevel = params.level === "intermediate" ? "intermediate" : "beginner";
         return await buildTeachFeedback(voiceComplete, {
           lang,
+          reply,
           diff,
           question,
           answer,

@@ -6,8 +6,8 @@
 import type { ChatMessage } from "../openai-compat.js";
 import type { VoiceComplete } from "./complete.js";
 import { wrapUntrustedData } from "./session.js";
-import type { Lang } from "./types.js";
-import { languageName } from "./types.js";
+import type { Lang, ReplyLang } from "./types.js";
+import { replyInstruction } from "./types.js";
 
 export type TeachLevel = "beginner" | "intermediate";
 export type TeachPhase = "idle" | "question" | "hint" | "explained" | "skipped";
@@ -65,6 +65,8 @@ export interface TeachFeedback {
 
 export interface TeachRequest {
   lang: Lang;
+  /** Reply language the student asked for; defaults to their input language. */
+  reply?: ReplyLang;
   diff: string;
   explanation?: string;
   level: TeachLevel;
@@ -79,7 +81,7 @@ export interface TeachFeedbackRequest extends TeachRequest {
 
 const QUESTION_SYSTEM = `You write ONE short teach-mode question for a student learning to code, about the actual change in the diff.
 Rules:
-- Write the question in the student's language. Keep identifiers and programming terms in English.
+- Write the question in the reply language named below (it may differ from the language the student spoke). Keep identifiers and programming terms in English.
 - Ask about the real change, for example what would happen if a condition or line were removed, or why a line is there.
 - Beginner: concrete, about one line or behaviour. Intermediate: about an edge case or trade-off.
 - Reply with the question only, one sentence or two. No answer, no hint, no code blocks.
@@ -87,7 +89,7 @@ Rules:
 
 const FEEDBACK_SYSTEM = `You respond to a student's answer to a teach-mode question about a code change.
 Rules:
-- Write in the student's language, identifiers and programming terms in English.
+- Write in the reply language named below (it may differ from the language the student spoke), identifiers and programming terms in English.
 - Reply with exactly two short sections:
   HINT: a nudge that helps them see what they missed (or confirms the key idea if they were right), never a score or "wrong".
   EXPLANATION: a clear short explanation of the answer and why.
@@ -100,8 +102,9 @@ function clampDiff(diff: string, max: number): string {
 
 export function teachQuestionMessages(req: TeachRequest): ChatMessage[] {
   const max = req.maxDiffChars ?? 12_000;
+  const reply = req.reply ?? req.lang;
   const user = [
-    `Write the question in ${languageName(req.lang)} (${req.lang}). Level: ${req.level}.`,
+    `${replyInstruction(reply)} Level: ${req.level}.`,
     `Change (diff):\n${wrapUntrustedData(clampDiff(req.diff, max))}`,
   ].join("\n\n");
   return [
@@ -119,8 +122,9 @@ export async function buildTeachQuestion(complete: VoiceComplete, req: TeachRequ
 
 export function teachFeedbackMessages(req: TeachFeedbackRequest): ChatMessage[] {
   const max = req.maxDiffChars ?? 12_000;
+  const reply = req.reply ?? req.lang;
   const parts = [
-    `Write in ${languageName(req.lang)} (${req.lang}). Level: ${req.level}.`,
+    `${replyInstruction(reply)} Level: ${req.level}.`,
     `Question: ${req.question}`,
     `Student's answer: ${req.answer}`,
   ];
