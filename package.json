@@ -24,7 +24,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --import ./test/hermetic.mjs --import tsx --test test/*.test.ts",
     "test:ci": "npm run build && node --import ./test/hermetic.mjs --import tsx --test test/*.test.ts",
-    "test:unit": "node --import ./test/hermetic.mjs --import tsx --test test/*.test.ts"
+    "test:unit": "node --import ./test/hermetic.mjs --import tsx --test test/*.test.ts",
+    "benchmark:voice": "tsx scripts/voice-benchmark.ts"
   },
   "engines": {
     "node": ">=20"

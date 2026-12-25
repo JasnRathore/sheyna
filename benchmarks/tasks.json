@@ -1,0 +1,202 @@
+[
+  {
+    "id": "01-login-password",
+    "prompt": {
+      "hi-IN": "login check ठीक करो ताकि गलत password reject हो",
+      "mr-IN": "login check बरोबर करा जेणेकरून चुकीचा password नाकारला जाईल",
+      "en-IN": "Fix the login check so a wrong password is rejected"
+    },
+    "files": ["src/auth.js"],
+    "test": "node --test --test-name-pattern \"wrong password\" test/auth.test.js"
+  },
+  {
+    "id": "02-login-unknown-user",
+    "prompt": {
+      "hi-IN": "auth file में देखो कि अनजान user login न कर सके",
+      "mr-IN": "auth file मध्ये अनोळखी user login होऊ नये याची खात्री करा",
+      "en-IN": "Make sure an unknown user cannot log in in auth.js"
+    },
+    "files": ["src/auth.js"],
+    "test": "node --test --test-name-pattern \"unknown user\" test/auth.test.js"
+  },
+  {
+    "id": "03-cart-total",
+    "prompt": {
+      "hi-IN": "cart file में total की गणना ठीक करो",
+      "mr-IN": "cart file मधली total ची गणना बरोबर करा",
+      "en-IN": "Fix the cart total calculation in cart.js"
+    },
+    "files": ["src/cart.js"],
+    "test": "node --test --test-name-pattern \"cartTotal\" test/cart.test.js"
+  },
+  {
+    "id": "04-cart-discount",
+    "prompt": {
+      "hi-IN": "cart file में discount लागू करो",
+      "mr-IN": "cart file मध्ये discount लागू करा",
+      "en-IN": "Implement applyDiscount in cart.js"
+    },
+    "files": ["src/cart.js"],
+    "test": "node --test --test-name-pattern \"applyDiscount\" test/cart.test.js"
+  },
+  {
+    "id": "05-cart-add-item",
+    "prompt": {
+      "hi-IN": "cart file में addItem नया cart लौटाता है यह पक्का करो",
+      "mr-IN": "cart file मधला addItem नवीन cart परत करतो याची खात्री करा",
+      "en-IN": "Make sure addItem in cart.js returns a new cart and does not change the old one"
+    },
+    "files": ["src/cart.js"],
+    "test": "node --test --test-name-pattern \"addItem\" test/cart.test.js"
+  },
+  {
+    "id": "06-format-rupees",
+    "prompt": {
+      "hi-IN": "format file में rupees को सही format में दिखाओ",
+      "mr-IN": "format file मध्ये rupees योग्य format मध्ये दाखवा",
+      "en-IN": "Format rupees correctly in format.js"
+    },
+    "files": ["src/format.js"],
+    "test": "node --test --test-name-pattern \"formatRupees\" test/format.test.js"
+  },
+  {
+    "id": "07-format-slug",
+    "prompt": {
+      "hi-IN": "format file में slugify ठीक करो",
+      "mr-IN": "format file मधला slugify बरोबर करा",
+      "en-IN": "Fix slugify in format.js"
+    },
+    "files": ["src/format.js"],
+    "test": "node --test --test-name-pattern \"slugify\" test/format.test.js"
+  },
+  {
+    "id": "08-validate-email",
+    "prompt": {
+      "hi-IN": "validate file में email check कड़ा करो",
+      "mr-IN": "validate file मध्ये email check कडक करा",
+      "en-IN": "Make the email check in validate.js stricter"
+    },
+    "files": ["src/validate.js"],
+    "test": "node --test --test-name-pattern \"isValidEmail\" test/validate.test.js"
+  },
+  {
+    "id": "09-validate-phone",
+    "prompt": {
+      "hi-IN": "validate file में phone number की जाँच ठीक करो",
+      "mr-IN": "validate file मध्ये phone number ची तपासणी बरोबर करा",
+      "en-IN": "Fix the phone number check in validate.js"
+    },
+    "files": ["src/validate.js"],
+    "test": "node --test --test-name-pattern \"isValidPhone\" test/validate.test.js"
+  },
+  {
+    "id": "10-search-case",
+    "prompt": {
+      "hi-IN": "search file में search को case insensitive बनाओ",
+      "mr-IN": "search file मधला search case insensitive करा",
+      "en-IN": "Make searchProducts in search.js case insensitive"
+    },
+    "files": ["src/search.js"],
+    "test": "node --test --test-name-pattern \"case\" test/search.test.js"
+  },
+  {
+    "id": "11-search-category",
+    "prompt": {
+      "hi-IN": "search file में category का filter ठीक करो",
+      "mr-IN": "search file मधला category filter बरोबर करा",
+      "en-IN": "Fix productsInCategory in search.js"
+    },
+    "files": ["src/search.js"],
+    "test": "node --test --test-name-pattern \"category\" test/search.test.js"
+  },
+  {
+    "id": "12-auth-empty-password",
+    "prompt": {
+      "hi-IN": "auth file में खाली password से login न हो",
+      "mr-IN": "auth file मध्ये रिक्त password ने login होऊ नये",
+      "en-IN": "Reject an empty password in auth.js"
+    },
+    "files": ["src/auth.js"],
+    "test": "node --test --test-name-pattern \"wrong password\" test/auth.test.js"
+  },
+  {
+    "id": "13-auth-find-user",
+    "prompt": {
+      "hi-IN": "auth file में findUser ठीक से user ढूँढे यह देखो",
+      "mr-IN": "auth file मधला findUser user योग्यरित्या शोधतो का पहा",
+      "en-IN": "Check that findUser in auth.js finds users by name"
+    },
+    "files": ["src/auth.js"],
+    "test": "node --test --test-name-pattern \"findUser\" test/auth.test.js"
+  },
+  {
+    "id": "14-cart-quantity",
+    "prompt": {
+      "hi-IN": "cart file में quantity के साथ total ठीक आए यह जाँचो",
+      "mr-IN": "cart file मध्ये quantity सह total बरोबर येते का तपासा",
+      "en-IN": "Verify cartTotal in cart.js handles quantities"
+    },
+    "files": ["src/cart.js"],
+    "test": "node --test --test-name-pattern \"cartTotal\" test/cart.test.js"
+  },
+  {
+    "id": "15-cart-discount-zero",
+    "prompt": {
+      "hi-IN": "cart file में discount test पास कराओ",
+      "mr-IN": "cart file मधला discount test पास करा",
+      "en-IN": "Make the applyDiscount test pass in cart.js"
+    },
+    "files": ["src/cart.js"],
+    "test": "node --test --test-name-pattern \"applyDiscount\" test/cart.test.js"
+  },
+  {
+    "id": "16-format-rupees-test",
+    "prompt": {
+      "hi-IN": "format file में formatRupees test ठीक करो",
+      "mr-IN": "format file मध्ये formatRupees test बरोबर करा",
+      "en-IN": "Fix formatRupees so its test passes in format.js"
+    },
+    "files": ["src/format.js"],
+    "test": "node --test --test-name-pattern \"formatRupees\" test/format.test.js"
+  },
+  {
+    "id": "17-format-slug-test",
+    "prompt": {
+      "hi-IN": "format file में slug test पास कराओ",
+      "mr-IN": "format file मध्ये slug test पास करा",
+      "en-IN": "Make the slugify test pass in format.js"
+    },
+    "files": ["src/format.js"],
+    "test": "node --test --test-name-pattern \"slugify\" test/format.test.js"
+  },
+  {
+    "id": "18-validate-email-test",
+    "prompt": {
+      "hi-IN": "validate file में email test पास कराओ",
+      "mr-IN": "validate file मध्ये email test पास करा",
+      "en-IN": "Make the email test pass in validate.js"
+    },
+    "files": ["src/validate.js"],
+    "test": "node --test --test-name-pattern \"isValidEmail\" test/validate.test.js"
+  },
+  {
+    "id": "19-validate-phone-test",
+    "prompt": {
+      "hi-IN": "validate file में phone test पास कराओ",
+      "mr-IN": "validate file मध्ये phone test पास करा",
+      "en-IN": "Make the phone test pass in validate.js"
+    },
+    "files": ["src/validate.js"],
+    "test": "node --test --test-name-pattern \"isValidPhone\" test/validate.test.js"
+  },
+  {
+    "id": "20-search-case-test",
+    "prompt": {
+      "hi-IN": "search file में search test पास कराओ",
+      "mr-IN": "search file मध्ये search test पास करा",
+      "en-IN": "Make the search test pass in search.js"
+    },
+    "files": ["src/search.js"],
+    "test": "node --test --test-name-pattern \"case\" test/search.test.js"
+  }
+]

@@ -1,0 +1,9 @@
+{
+  "name": "shop-sample",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Tiny sample shop app used for the sheyna voice demo and benchmark.",
+  "scripts": {
+    "test": "node --test"
+  }
+}

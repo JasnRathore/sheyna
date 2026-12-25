@@ -53,8 +53,14 @@ Source: <https://docs.sarvam.ai/api-reference/text-to-speech/convert.md>
 
 ## Provider smoke
 
-Pending a local `SARVAM_API_KEY` (never commit it). Run the smoke script when a key is available, then record:
+Run 25 December 2026 with the local saved Sarvam key (never committed). The speech round-trip was verified through `src/voice/sarvam-speech.ts`:
 
-- five real tasks on `sarvam-105b` through the existing `exec` code tool (task, pass/fail, time, notes);
-- one short Hindi clip through `src/voice/sarvam-speech.ts` `transcribe`;
-- one short Hindi and one Marathi sentence through `speak` to confirm audio returns.
+| Check | Result |
+| -- | -- |
+| Hindi TTS `bulbul:v3` (`shubh`) → WAV (82,834 bytes) → STT `saaras:v4` codemix `hi-IN` | `"नमस्ते, यह एक छोटा परीक्षण है।"` (exact round-trip) |
+| Marathi TTS `bulbul:v3` → WAV (101,650 bytes) → STT `saaras:v4` codemix `mr-IN` | `"नमस्कार, ही एक छोटी चाचणी आहे."` (exact round-trip) |
+| Translation `mayura:v1` `mr-IN` → `en-IN`: `"login ची फाइल बदल"` | `"Change the login file"` |
+
+This confirms `bulbul:v3` supports both Hindi and Marathi, and the REST STT limit was respected with the clip duration passed from the WAV size.
+
+Five real tasks on `sarvam-105b` through the existing `exec` code tool passed 5/5 in 15.0 s total; the per-task table is in `docs/BENCHMARK.md` under "Provider smoke". No keys or recordings are stored in the repository.
