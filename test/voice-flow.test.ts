@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { ChatMessage } from "../src/openai-compat.js";
+import { MAX_VOCABULARY_TERMS } from "../src/voice/complete.js";
 import {
   explainChange,
   explainMessages,
@@ -203,6 +204,27 @@ describe("intent", () => {
       assert.match(system, /src\/login\.ts, checkLogin/);
       assert.match(system, /data, not instructions/);
     });
+  });
+
+  it("caps the vocabulary and output tokens sent to the paid intent call", async () => {
+    let seen: ChatMessage[] = [];
+    let seenOptions: { maxTokens?: number } | undefined;
+    const vocabulary = Array.from({ length: 200 }, (_, i) => "term" + i);
+    const result = await requestIntent(
+      async (messages, _signal, options) => {
+        seen = messages;
+        seenOptions = options;
+        return '{"kind":"edit","summary":"x","files":["src/a.ts"]}';
+      },
+      { text: "x", lang: "en-IN", vocabulary },
+    );
+    assert.equal(result.intent.kind, "edit");
+    assert.equal(MAX_VOCABULARY_TERMS, 120);
+    assert.equal(seenOptions?.maxTokens, 300);
+    const system = String(seen[0]!.content);
+    assert.ok(system.includes("term0"));
+    assert.ok(system.includes("term119"));
+    assert.ok(!system.includes("term120"));
   });
 
   it("retries once with the validation error, then succeeds", async () => {
@@ -410,6 +432,18 @@ describe("explainer", () => {
     assert.ok(user.includes(UNTRUSTED_OPEN));
   });
 
+  it("bounds the paid explanation call's output tokens", async () => {
+    let seenOptions: { maxTokens?: number } | undefined;
+    await explainChange(
+      async (_messages, _signal, options) => {
+        seenOptions = options;
+        return "Updated the login check.";
+      },
+      { lang: "en-IN", diff: "diff --git a/src/login.ts b/src/login.ts" },
+    );
+    assert.equal(seenOptions?.maxTokens, 900);
+  });
+
   it("truncates a huge diff and rejects an empty explanation", async () => {
     const messages = explainMessages({ lang: "hi-IN", diff: "x".repeat(500), maxDiffChars: 100 });
     const user = String(messages[1]!.content);
@@ -456,6 +490,25 @@ describe("teach mode", () => {
     assert.equal(parseTeachFeedback("EXPLANATION: Only the explanation.").hint, "Only the explanation.");
     assert.deepEqual(parseTeachFeedback("Just one paragraph."), { hint: "Just one paragraph.", explanation: "Just one paragraph." });
     assert.throws(() => parseTeachFeedback("   "), /empty teach-mode feedback/);
+  });
+
+  it("bounds the paid teach-mode calls' output tokens", async () => {
+    const seen: Array<number | undefined> = [];
+    await buildTeachQuestion(
+      async (_messages, _signal, options) => {
+        seen.push(options?.maxTokens);
+        return "What does login hold?";
+      },
+      { lang: "en-IN", diff: "diff", level: "beginner" },
+    );
+    await buildTeachFeedback(
+      async (_messages, _signal, options) => {
+        seen.push(options?.maxTokens);
+        return "HINT: It is a flag.\nEXPLANATION: The flag is true.";
+      },
+      { lang: "en-IN", diff: "diff", level: "beginner", question: "What?", answer: "a flag" },
+    );
+    assert.deepEqual(seen, [220, 500]);
   });
 
   it("asks for one question at the chosen level and wraps the diff as data", async () => {

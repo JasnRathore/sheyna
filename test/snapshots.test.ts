@@ -297,6 +297,35 @@ describe("SnapshotStore (/undo, /redo)", () => {
     assert.equal(await broken.redo().then((r) => r.ok), false);
   });
 
+  it("restores only the named files from a snapshot without moving the undo cursor", async () => {
+    const { ws, home } = await fresh();
+    const store = await SnapshotStore.open({ workspaceRoot: ws, home });
+    await fsp.writeFile(path.join(ws, "a.txt"), "a0", "utf8");
+    await fsp.writeFile(path.join(ws, "b.txt"), "b0", "utf8");
+    await store.capture("s0");
+    const before = store.currentSeq!;
+    await fsp.writeFile(path.join(ws, "a.txt"), "a1", "utf8");
+    await fsp.writeFile(path.join(ws, "b.txt"), "b1", "utf8");
+    await fsp.writeFile(path.join(ws, "new.txt"), "n1", "utf8");
+    await store.capture("s1");
+    const after = store.currentSeq!;
+    assert.ok(after > before);
+
+    // An unrelated edit made after the snapshot must survive a scoped restore.
+    await fsp.writeFile(path.join(ws, "b.txt"), "b-user", "utf8");
+    const restored = await store.restoreFiles(before, ["a.txt", "new.txt"]);
+    assert.equal(restored.ok, true);
+    assert.equal(await read(path.join(ws, "a.txt")), "a0", "the named file goes back to its snapshot content");
+    assert.equal(await exists(path.join(ws, "new.txt")), false, "a file added later is removed");
+    assert.equal(await read(path.join(ws, "b.txt")), "b-user", "other files are left alone");
+    assert.equal(store.currentSeq, after, "the whole-workspace undo cursor does not move");
+
+    const noop = await store.restoreFiles(before, ["a.txt"]);
+    assert.equal(noop.ok, true);
+    assert.equal(noop.ok ? noop.filesRestored : -1, 0);
+    assert.equal(await read(path.join(ws, "b.txt")), "b-user");
+  });
+
   it("formats results for /undo and /redo", () => {
     assert.equal(
       formatSnapshotChange("Undid the last change", { ok: true, filesRestored: 1, filesRemoved: 0, remainingUndo: 0, remainingRedo: 1 }),

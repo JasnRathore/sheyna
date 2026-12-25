@@ -79,7 +79,7 @@ export function explainMessages(req: ExplainRequest): ChatMessage[] {
 
 /** Generate the explanation and its spoken summary. Throws when the model returns nothing. */
 export async function explainChange(complete: VoiceComplete, req: ExplainRequest): Promise<ExplanationResult> {
-  const raw = await complete(explainMessages(req), req.signal);
+  const raw = await complete(explainMessages(req), req.signal, { maxTokens: 900 });
   const explanation = raw.trim();
   if (explanation.length === 0) throw new Error("The model returned an empty explanation.");
   return { explanation, spoken: spokenSummary(explanation) };

@@ -33,7 +33,7 @@ export type HistoryEntry =
   | { kind: "break"; reason: "new" | "compact" | "rewind" };
 export type Transcript = {
   id: string; title: string; workspace: string | null; updatedAt: string;
-  mode: string | null; model: string | null; effort: string | null; history: HistoryEntry[];
+  mode: string | null; model: string | null; provider?: string | null; effort: string | null; history: HistoryEntry[];
 };
 /** One key per folder, however its path was written. */
 export const folderKey = (path: string) => path.replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();

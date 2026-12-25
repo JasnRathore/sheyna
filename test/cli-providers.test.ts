@@ -287,6 +287,34 @@ describe("provider setup and management", () => {
     assert.equal(server.completions()[0]?.headers.authorization, "Bearer b-key", "picking a model switches the provider and its key");
   });
 
+  it("refuses a model from another provider's catalogue but still allows a custom id on the target provider", async () => {
+    const alpha = await fake([{ text: "Alpha answered." }], { models: [{ id: "alpha-model", name: "Alpha Model" }] });
+    const beta = await fake([{ text: "Beta answered." }], { models: [{ id: "beta-model", name: "Beta Model" }] });
+    const workspace = path.join(tmpRoot, "foreign-ws");
+    const home = path.join(tmpRoot, "foreign-home");
+    await fsp.mkdir(workspace, { recursive: true });
+    const { getConfigPaths } = await import("../src/config.js");
+    const paths = getConfigPaths({ SHEYNA_HOME: home }, path.join(tmpRoot, "u"));
+    await saveProvider(paths, { name: "alpha", kind: "openai-compatible", baseUrl: alpha.url, apiKey: "a-key", model: "alpha-model" });
+    await saveProvider(paths, { name: "beta", kind: "openai-compatible", baseUrl: beta.url, apiKey: "b-key", model: "beta-model" });
+    await saveDefaultModel(paths, { provider: "alpha", model: "alpha-model" });
+
+    const result = await runCli(
+      ["-i"],
+      workspace,
+      { SHEYNA_HOME: home, HOME: home, USERPROFILE: home },
+      ["/model beta/alpha-model", "/model beta/custom-org/custom-model", "hello", "/exit"].join("\n") + "\n",
+    );
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stderr, /Model "alpha-model" belongs to provider "alpha", not "beta"\./);
+    assert.match(result.stderr, /Model set to custom-org\/custom-model on beta/);
+    assert.equal(alpha.completions().length, 0, "the refused selection never reached the old provider");
+    assert.equal(beta.completions().length, 1);
+    assert.equal(beta.completions()[0]!.body.model, "custom-org/custom-model");
+    const cfg = await loadConfig(paths);
+    assert.deepEqual(cfg?.defaultModel, { provider: "beta", model: "custom-org/custom-model" });
+  });
+
   it("manages several keys per provider through /provider key commands", async () => {
     const server = await fake([], { apiKeys: ["first-key", "second-key"] });
     const workspace = path.join(tmpRoot, "keycmd-ws");

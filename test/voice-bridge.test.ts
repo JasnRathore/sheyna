@@ -204,6 +204,86 @@ describe("voice harness over the desktop bridge", () => {
     }
   });
 
+  it("pins a voice turn to its provider/model, bounds paid sub-calls, and undoes only its own files", async () => {
+    const original = "export const login = false;\n";
+    const untouched = "export const keep = true;\n";
+    const diff = "--- a/src/login.ts\n+++ b/src/login.ts\n@@ -1 +1 @@\n-export const login = false;\n+export const login = true;\n";
+    const bridge = await startBridge(
+      [
+        { text: JSON.stringify({ kind: "edit", summary: "Change the login flag in src/login.ts", files: ["src/login.ts"] }) },
+        { text: `${F}exec\nawait tools.fs.writeFile({ path: "src/login.ts", content: "export const login = true;\\n" });\n${F}\n` },
+        { text: "Changed the login flag." },
+        { text: "Updated src/login.ts to true." },
+        { text: "Why does login change?" },
+        { text: "HINT: It is a boolean flag.\nEXPLANATION: src/login.ts now exports true." },
+      ],
+      async (cwd) => {
+        await fsp.mkdir(path.join(cwd, "src"), { recursive: true });
+        await fsp.writeFile(path.join(cwd, "src", "login.ts"), original, "utf8");
+        await fsp.writeFile(path.join(cwd, "src", "keep.ts"), untouched, "utf8");
+      },
+    );
+    try {
+      await bridge.next("idle");
+      await bridge.next("catalog");
+
+      const prepared = await bridge.rpc<{ status: string; id: string }>("voicePrepare", { text: "change the login flag", lang: "en-IN" });
+      assert.equal(prepared.status, "confirm");
+      assert.equal(bridge.fake.completions()[0]!.body.model, "fake-large");
+      assert.equal(bridge.fake.completions()[0]!.body.max_tokens, 300);
+
+      // The student changes the picker while the plan is waiting for confirmation.
+      bridge.send({ type: "submit", text: "/model fake-small", silent: true });
+      await bridge.until((e) => e.type === "catalog" && e.model === "fake-small", "model switch");
+
+      await bridge.rpc("voiceApprove", { id: prepared.id, choice: "yes" });
+      const result = await bridge.until((e) => e.type === "voiceResult", "voiceResult");
+      await bridge.next("idle");
+      assert.deepEqual(result.files, ["src/login.ts"]);
+
+      const teach = await bridge.rpc<{ question: string }>("voiceTeachQuestion", {
+        id: result.id,
+        diff,
+        explanation: result.explanation,
+        lang: "en-IN",
+        level: "beginner",
+      });
+      assert.match(teach.question, /login/);
+      await bridge.rpc("voiceTeachFeedback", {
+        id: result.id,
+        diff,
+        question: teach.question,
+        answer: "It is a boolean flag.",
+        lang: "en-IN",
+        level: "beginner",
+        explanation: result.explanation,
+      });
+
+      const completions = bridge.fake.completions();
+      assert.equal(completions.length, 6);
+      assert.ok(completions.every((req) => req.body.model === "fake-large"), "no voice call used the newly picked model");
+      assert.equal(completions[3]!.body.max_tokens, 900, "explanation is bounded");
+      assert.equal(completions[4]!.body.max_tokens, 220, "teach question is bounded");
+      assert.equal(completions[5]!.body.max_tokens, 500, "teach feedback is bounded");
+
+      // A user edit to another file happens after the voice turn; undo must not touch it.
+      await fsp.writeFile(path.join(bridge.cwd, "src", "keep.ts"), 'export const keep = "user edit";\n', "utf8");
+      const undo = await bridge.rpc<{ message: string }>("voiceUndo", { id: result.id });
+      assert.match(undo.message, /Undid/);
+      assert.equal(await fsp.readFile(path.join(bridge.cwd, "src", "login.ts"), "utf8"), original);
+      assert.equal(await fsp.readFile(path.join(bridge.cwd, "src", "keep.ts"), "utf8"), 'export const keep = "user edit";\n');
+
+      const again = await bridge.rpc<{ message: string }>("voiceUndo", { id: result.id });
+      assert.match(again.message, /Nothing to undo/);
+      assert.equal(await fsp.readFile(path.join(bridge.cwd, "src", "keep.ts"), "utf8"), 'export const keep = "user edit";\n');
+
+      bridge.send({ type: "submit", text: "/exit", silent: true });
+      await bridge.next("closed");
+    } finally {
+      await bridge.stop();
+    }
+  });
+
   it("remembers a reply language for later normal chat turns until it is changed", async () => {
     const bridge = await startBridge(
       [{ text: "Sure, English." }, { text: "Still English." }, { text: "Theek hai, Hindi." }, { text: "Hindi continues." }, { text: "Fresh start." }],

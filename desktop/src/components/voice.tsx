@@ -124,7 +124,7 @@ export function VoiceResultCard({ item, request }: { item: Extract<Item, { kind:
     setUndoing(true);
     setUndoMessage(null);
     try {
-      const res = await request<{ message?: string; ok?: boolean }>("voiceUndo");
+      const res = await request<{ message?: string; ok?: boolean }>("voiceUndo", { id: item.resultId });
       setUndoMessage(res.message ?? (res.ok === false ? "Nothing to undo." : "Change undone."));
     } catch (err) {
       setUndoMessage(errorText(err));
@@ -142,6 +142,7 @@ export function VoiceResultCard({ item, request }: { item: Extract<Item, { kind:
     setTeachError(null);
     try {
       const res = await request<{ question: string }>("voiceTeachQuestion", {
+        id: item.resultId,
         diff: item.diff,
         explanation: item.explanation ?? "",
         lang: item.lang,
@@ -161,6 +162,7 @@ export function VoiceResultCard({ item, request }: { item: Extract<Item, { kind:
     setTeachError(null);
     try {
       const res = await request<{ hint: string; explanation: string }>("voiceTeachFeedback", {
+        id: item.resultId,
         diff: item.diff ?? "",
         question,
         answer: answer.trim(),

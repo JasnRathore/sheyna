@@ -422,6 +422,71 @@ export class SnapshotStore {
     return result.ok && result.changed;
   }
 
+  /**
+   * Restore only the named files to their state in snapshot `seq`. Unlike
+   * undo(), this never touches other files or moves the whole-workspace cursor:
+   * it is meant for undoing one voice turn's own changes.
+   */
+  async restoreFiles(seq: number, files: readonly string[]): Promise<SnapshotResult> {
+    if (!this.available) return { ok: false, message: "Undo is unavailable: " + (this.unavailableReason ?? "unknown error") };
+    const target = await this.loadManifest(seq);
+    if (target === null) return { ok: false, message: "That snapshot is no longer stored." };
+    const targetExcluded = new Set(target.excluded);
+    let filesRestored = 0;
+    let filesRemoved = 0;
+    try {
+      for (const rel of new Set(files)) {
+        const abs = safePath(this.workspaceRoot, rel);
+        if (abs === null || targetExcluded.has(rel) || (await this.inCacheDir(rel))) continue;
+        const entry = target.files[rel];
+        if (entry !== undefined) {
+          let data: Buffer;
+          try {
+            data = await fsp.readFile(this.blobPath(entry.hash));
+          } catch {
+            throw new Error("a snapshot file is missing (" + rel + "); its stored copy is gone");
+          }
+          let same = false;
+          try {
+            const existing = await fsp.readFile(abs);
+            same = existing.length === data.length && existing.equals(data);
+          } catch {
+            /* missing or unreadable: write it back */
+          }
+          if (same) continue;
+          await fsp.mkdir(path.dirname(abs), { recursive: true });
+          await writeFileAtomic(abs, data);
+          filesRestored++;
+        } else {
+          try {
+            const stat = await fsp.lstat(abs);
+            if (stat.isSymbolicLink()) {
+              await fsp.rm(abs, { force: true });
+            } else if (stat.isFile()) {
+              await fsp.rm(abs, { force: true });
+            } else {
+              continue;
+            }
+            filesRemoved++;
+            await this.removeEmptyParents(path.dirname(abs));
+          } catch {
+            /* already gone or not removable */
+          }
+        }
+      }
+      this.statCache.clear();
+      return {
+        ok: true,
+        filesRestored,
+        filesRemoved,
+        remainingUndo: this.state.cursor,
+        remainingRedo: this.state.snapshots.length - 1 - this.state.cursor,
+      };
+    } catch (err) {
+      return { ok: false, message: "Restore failed: " + (err instanceof Error ? err.message : String(err)) };
+    }
+  }
+
   /** Delete blobs no remaining snapshot references. */
   private async pruneBlobs(): Promise<void> {
     try {

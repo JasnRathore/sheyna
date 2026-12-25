@@ -302,10 +302,31 @@ export function reduceStore(store: LiveStore, action: StoreAction): LiveStore {
     if (!current || current.live) return store;
     const base = store.lastCatalog;
     const result = action.result;
+    // A preview only knows its saved model/provider metadata. Start from a
+    // neutral catalog instead of inheriting the last live session's provider,
+    // groups and selection, which made the picker mix providers.
+    const neutral: Catalog = {
+      model: "",
+      mode: "",
+      effort: "",
+      thinking: false,
+      sessionId: current.savedId,
+      saved: false,
+      provider: "",
+      providerKind: "openai-compatible",
+      baseUrl: "",
+      models: [],
+      providers: base?.providers ?? [],
+      workspace: current.cwd || base?.workspace || "",
+      sessions: base?.sessions ?? [],
+      commands: base?.commands ?? [],
+    };
     if (!result) {
-      const catalog = base
-        ? { ...base, sessionId: current.savedId, workspace: current.cwd || base.workspace }
-        : current.state.catalog;
+      const catalog: Catalog = {
+        ...neutral,
+        sessionId: current.savedId,
+        workspace: current.cwd || neutral.workspace,
+      };
       return patch(store, action.key, {
         state: {
           ...current.state,
@@ -319,15 +340,12 @@ export function reduceStore(store: LiveStore, action: StoreAction): LiveStore {
     }
     const { items, nextId } = historyItems(result.history, current.state.nextId);
     const catalog: Catalog = {
-      ...(base ?? {
-        model: "", mode: "", effort: "", thinking: false, sessionId: null, saved: false,
-        provider: "", providerKind: "openai-compatible", baseUrl: "", models: [], providers: [],
-        workspace: current.cwd || "", sessions: [], commands: [],
-      }),
+      ...neutral,
       sessionId: current.savedId,
-      workspace: current.cwd || base?.workspace || "",
-      mode: result.mode ?? base?.mode ?? "",
+      workspace: current.cwd || neutral.workspace,
+      mode: result.mode ?? "",
       ...(result.model ? { model: result.model } : {}),
+      ...(result.provider ? { provider: result.provider } : {}),
       ...(result.effort ? { effort: result.effort } : {}),
     };
     if (current.savedId && result.title && !catalog.sessions.some((s) => s.id === current.savedId)) {

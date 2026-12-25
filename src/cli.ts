@@ -147,6 +147,7 @@ import {
 import { chooseReplyLanguage, detectReplyPreference } from "./voice/reply.js";
 import { createSarvamSpeech, resolveSarvamKey, type SarvamSpeechClient } from "./voice/sarvam-speech.js";
 import { resolveModelProfile, routeUtterance, type RoutedInput, type TranslateFn } from "./voice/router.js";
+import { MAX_VOCABULARY_TERMS, type VoiceComplete } from "./voice/complete.js";
 import { requestIntent } from "./voice/intent.js";
 import { enforceVoicePolicy, VOICE_DATA_NOTICE, VoicePolicy, type RiskRequest, type ExtraWriteRequest } from "./voice/session.js";
 import { explainChange } from "./voice/explain.js";
@@ -838,6 +839,20 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         : provider !== null
           ? (pickDefaultModel(provider.kind, modelCatalog) ?? (provider.kind === "sarvam" ? DEFAULT_SARVAM_MODEL : ""))
           : "";
+    if (provider !== null && activeModel.length > 0 && modelCatalog.length > 0 && !modelCatalog.some((m) => m.id === activeModel)) {
+      // A saved default can be left pointing at another provider's model after
+      // a profile is removed. Known foreign catalogue ids are never paired.
+      const foreign = (await providerEntries()).find(
+        (entry) => entry.name.toLowerCase() !== provider!.name.toLowerCase() && (entry.models ?? []).includes(activeModel),
+      );
+      if (foreign !== undefined) {
+        const fallback = pickDefaultModel(provider.kind, modelCatalog) ?? (provider.kind === "sarvam" ? DEFAULT_SARVAM_MODEL : "");
+        if (fallback.length > 0) {
+          ui.printWarning(`Model "${activeModel}" belongs to provider "${foreign.name}", not "${provider.name}"; using ${fallback}.`);
+          activeModel = fallback;
+        }
+      }
+    }
     if (activeModel.length === 0 && provider !== null && !bridgeMode) {
       ui.printError("No model selected. Pass --model <id> or set SHEYNA_MODEL.");
       return 1;
@@ -858,6 +873,8 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
     let quitRequested = false;
     let controller: AbortController | null = null;
     let turnTouchedFiles = false;
+    /** Files written or edited by the current voice turn's own file tools. */
+    let voiceTurnTouchedFiles: Set<string> | null = null;
     let diffHintShown = false;
     /**
      * Signal of the exec script currently running: aborted by a turn interrupt,
@@ -1197,6 +1214,19 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
     const voiceGuardedTools = enforceVoicePolicy(runtimeTools, () => activeVoicePolicy);
     let voiceSettings: VoiceSettings = await loadVoiceSettings(paths).catch(() => ({}) as VoiceSettings);
     const voiceGlossary = createGlossaryCache(workspaceRoot);
+    /**
+     * Provider + model pinned for one voice turn. Every paid call in that turn
+     * (intent, chat, explanation, teach, undo context) uses this same selection,
+     * even if the student switches the picker while the turn is in flight.
+     */
+    type VoicePin = {
+      provider: ResolvedProvider;
+      client: ChatClient;
+      providerName: string;
+      model: string;
+      maxTokens?: number;
+      reasoningEffort?: string;
+    };
     type PendingVoiceTurn = {
       id: string;
       /** Language the student spoke/typed in (used for routing and translation). */
@@ -1208,10 +1238,23 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       promptText: string;
       utterance: Utterance;
       routed: RoutedInput;
+      pin: VoicePin | null;
     };
-    type ArmedVoiceTurn = { policy: VoicePolicy; promptText: string; intent: Intent; lang: Lang; reply: ReplyLang };
+    type ArmedVoiceTurn = {
+      policy: VoicePolicy;
+      promptText: string;
+      intent: Intent;
+      lang: Lang;
+      reply: ReplyLang;
+      pin: VoicePin | null;
+    };
     let pendingVoiceTurn: PendingVoiceTurn | null = null;
     let armedVoiceTurn: ArmedVoiceTurn | null = null;
+    /** Pins kept for post-turn cards, keyed by the voiceResult id. */
+    const voicePins = new Map<string, VoicePin | null>();
+    /** Snapshot + changed files for each voice result, keyed by the voiceResult id. */
+    const voiceUndoTurns = new Map<string, { beforeSeq: number | null; files: string[] }>();
+    let lastVoiceUndoId: string | null = null;
     /** Reply language the student asked for earlier in this conversation ("reply in English"). */
     let sessionReplyPref: ReplyLang | null = null;
     /** User-message note that keeps a turn in the reply language the student asked for. */
@@ -1231,12 +1274,41 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
     };
     const sarvamSpeech = async (): Promise<SarvamSpeechClient> =>
       createSarvamSpeech({ apiKey: resolveSarvamKey(process.env, await loadConfig(paths)) });
-    /** One-shot completion for the voice steps; does not touch the conversation history. */
-    const voiceComplete = async (messages: ChatMessage[], signal?: AbortSignal): Promise<string> => {
-      const result = await requireClient().streamCompletion({
-        messages,
+    /** Capture the current provider + model for pinning a whole voice turn. */
+    const voicePinNow = (): VoicePin | null => {
+      if (provider === null || client === null || activeModel.length === 0) return null;
+      const info = modelInfoOf(modelCatalog, activeModel);
+      const maxTokens = provider.maxTokens ?? info?.maxTokens;
+      const reasoningEffort = !thinking
+        ? undefined
+        : info?.reasoning !== undefined
+          ? effortForModel(effort, info)
+          : provider.kind === "sarvam"
+            ? undefined
+            : effort;
+      return {
+        provider,
+        client,
+        providerName: provider.name,
         model: activeModel,
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      };
+    };
+    /**
+     * One-shot completion for the voice steps; does not touch the conversation
+     * history. Sub-calls are bounded with max_tokens and never exceed the pin.
+     */
+    const voiceCompleteFor = (pinned: VoicePin | null): VoiceComplete => async (messages, signal, options) => {
+      const target = pinned ?? voicePinNow();
+      if (target === null) throw new Error("No model provider is configured. Add one in Settings or with /provider add.");
+      const cap = options?.maxTokens ?? 600;
+      const maxTokens = target.maxTokens !== undefined ? Math.min(target.maxTokens, cap) : cap;
+      const result = await target.client.streamCompletion({
+        messages,
+        model: target.model,
         sessionId: affinityId,
+        maxTokens,
         ...(signal !== undefined ? { signal } : {}),
       });
       return result.text;
@@ -1255,8 +1327,10 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
     const voiceVocabulary = (glossary: Glossary): string[] => {
       const out: string[] = [];
       for (const entry of glossary.entries) {
-        if (entry.kind === "file" || entry.kind === "symbol" || entry.kind === "script") out.push(entry.term);
-        if (out.length >= 400) break;
+        if (entry.kind === "file" || entry.kind === "symbol" || entry.kind === "script") {
+          out.push(entry.term.length > 80 ? entry.term.slice(0, 80) : entry.term);
+        }
+        if (out.length >= MAX_VOCABULARY_TERMS) break;
       }
       return out;
     };
@@ -1311,7 +1385,10 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       const pickedReply = chooseReplyLanguage(detectedReply, sessionReplyPref, resolved.utterance.lang);
       sessionReplyPref = pickedReply.remembered;
       const reply: ReplyLang = pickedReply.reply;
-      const { intent } = await requestIntent(voiceComplete, {
+      // Pin the selection now, before the intent call, so the whole turn
+      // (intent, chat, explanation, teach) stays on one provider + model.
+      const pin = voicePinNow();
+      const { intent } = await requestIntent(voiceCompleteFor(pin), {
         text: resolved.utterance.resolved,
         original: text,
         lang: resolved.utterance.lang,
@@ -1344,7 +1421,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       }
       const promptText = lines.join("\n\n");
       const id = randomUUID();
-      pendingVoiceTurn = { id, lang: resolved.utterance.lang, reply, original: text, intent, promptText, utterance: resolved.utterance, routed };
+      pendingVoiceTurn = { id, lang: resolved.utterance.lang, reply, original: text, intent, promptText, utterance: resolved.utterance, routed, pin };
       return {
         status: "confirm",
         id,
@@ -1365,7 +1442,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         requestExtraWrite: async (req: ExtraWriteRequest) => askVoiceApproval(`Allow ${req.tool} on another file?\nFile: ${req.path}`),
         approveRisk: async (req: RiskRequest) => askVoiceApproval(`This needs its own approval (${req.categories.join(", ")}):\n${req.command}`),
       });
-      armedVoiceTurn = { policy, promptText: pending.promptText, intent: pending.intent, lang: pending.lang, reply: pending.reply };
+      armedVoiceTurn = { policy, promptText: pending.promptText, intent: pending.intent, lang: pending.lang, reply: pending.reply, pin: pending.pin };
     };
     /** Rebuilt for every new conversation so it reflects the mode and effort in force at that moment. */
     const buildInstructions = (): string => {
@@ -1443,6 +1520,13 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
             } else if (event.type === "tool-end") {
               if ((event.name === "fs.editFile" || event.name === "fs.writeFile") && event.ok) {
                 turnTouchedFiles = true;
+                const rawPath = event.args !== null && typeof event.args === "object" ? (event.args as Record<string, unknown>)["path"] : undefined;
+                if (voiceTurnTouchedFiles !== null && typeof rawPath === "string" && rawPath.trim().length > 0) {
+                  const rel = path.relative(workspaceRoot, path.resolve(workspaceRoot, rawPath));
+                  if (rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+                    voiceTurnTouchedFiles.add(rel.split(path.sep).join("/"));
+                  }
+                }
               }
               const trace = formatToolTrace(event);
               sessionLog({ type: "tool", ok: trace.ok, text: clipText(trace.text, 300), ...(trace.diff ? { diff: trace.diff } : {}) });
@@ -1591,8 +1675,64 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       const restoredConversation = messages.length > 0;
       if (!restoredConversation && carryOver === null) carryOver = buildCarryOverSummary(exchanges);
       if (restoreModel && state !== null && state.model.length > 0) {
-        activeModel = state.model;
-        if (!modelCatalog.some((m) => m.id === activeModel)) modelCatalog = [...modelCatalog, enrichModel(provider?.kind ?? "openai-compatible", { id: activeModel })];
+        const savedProviderName = state.provider;
+        let target: ResolvedProvider | null = provider;
+        let targetModels = modelCatalog;
+        if (typeof savedProviderName === "string" && savedProviderName.length > 0) {
+          const entry = (await providerEntries()).find((p) => p.name.toLowerCase() === savedProviderName.toLowerCase());
+          const envMatch = provider !== null && provider.savedName === null && provider.name.toLowerCase() === savedProviderName.toLowerCase() ? provider : null;
+          if (entry !== undefined || envMatch !== null) {
+            target = entry !== undefined ? resolvedFromProfile(entry) : envMatch!;
+            targetModels = entry !== undefined
+              ? (await catalogFor(entry)).models
+              : (providerCatalogs.get(target.name) ?? { models: modelCatalog, error: null }).models;
+          } else {
+            ui.printWarning(`The provider "${savedProviderName}" used by this session is no longer configured; keeping the current provider.`);
+          }
+        }
+        let chosenModel = state.model;
+        if (target !== null) {
+          if (targetModels.length > 0 && !targetModels.some((m) => m.id === chosenModel)) {
+            // Never pair a model catalogued under another provider with this one.
+            let foreign: string | null = null;
+            for (const other of await providerEntries()) {
+              if (other.name.toLowerCase() === target.name.toLowerCase()) continue;
+              if ((other.models ?? []).includes(chosenModel) || providerCatalogs.get(other.name)?.models.some((m) => m.id === chosenModel)) {
+                foreign = other.name;
+                break;
+              }
+            }
+            if (foreign === null) {
+              for (const other of await providerEntries()) {
+                if (other.name.toLowerCase() === target.name.toLowerCase()) continue;
+                const cat = await catalogFor(other);
+                if (cat.models.some((m) => m.id === chosenModel)) {
+                  foreign = other.name;
+                  break;
+                }
+              }
+            }
+            if (foreign !== null) {
+              const preferred =
+                target.model !== undefined && targetModels.some((m) => m.id === target.model) ? target.model : undefined;
+              const fallback = preferred ?? pickDefaultModel(target.kind, targetModels) ?? (target.kind === "sarvam" ? DEFAULT_SARVAM_MODEL : "");
+              ui.printWarning(
+                `Model "${chosenModel}" belongs to provider "${foreign}", not "${target.name}"; resuming ${target.name} with ${fallback.length > 0 ? fallback : "its default model"}.`,
+              );
+              chosenModel = fallback;
+            }
+          }
+          provider = target;
+          client = makeClient(target);
+          modelCatalog = targetModels;
+          activeModel = chosenModel;
+          if (activeModel.length > 0 && !modelCatalog.some((m) => m.id === activeModel)) {
+            modelCatalog = [...modelCatalog, enrichModel(target.kind, { id: activeModel })];
+          }
+        } else {
+          activeModel = state.model;
+          if (!modelCatalog.some((m) => m.id === activeModel)) modelCatalog = [...modelCatalog, enrichModel("openai-compatible", { id: activeModel })];
+        }
       }
       if (sessions !== null && loaded.parsed.settled) await sessions.settle(loaded.id, false);
       writer = sessions !== null ? sessions.open(loaded.id) : null;
@@ -1632,6 +1772,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         );
       }
       ui.updateChrome({ model: activeModel, contextPercent: contextPercent(), provider: chromeProvider() });
+      bridge?.publishCatalog();
     };
 
     /** Prose of the reply being streamed, saved to the session when it ends. */
@@ -1686,6 +1827,17 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       const voiceTurn = armedVoiceTurn;
       armedVoiceTurn = null;
       activeVoicePolicy = voiceTurn !== null ? voiceTurn.policy : null;
+      // A voice turn keeps the provider + model that were pinned when its plan
+      // was prepared/confirmed, even if the picker changes mid-turn.
+      const voicePin = voiceTurn?.pin ?? null;
+      const turnClient = voicePin?.client ?? client;
+      const turnModel = voicePin?.model ?? activeModel;
+      voiceTurnTouchedFiles = voiceTurn !== null && voiceTurn.intent.kind === "edit" ? new Set() : null;
+      let voiceBeforeSeq: number | null = null;
+      if (voiceTurn !== null && voiceTurn.intent.kind === "edit" && snapshots !== null) {
+        await snapshots.capture("before voice turn");
+        voiceBeforeSeq = snapshots.currentSeq;
+      }
       // Any turn can set or change the reply language ("reply in English", "Hinglish me batao");
       // it is remembered for the rest of this conversation.
       const detectedReply = detectReplyPreference(text);
@@ -1788,12 +1940,16 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
               : [...messages];
           const outgoing = userMsg !== null ? [...base, userMsg] : base;
           const rec = recorder !== null ? recorder.begin() : null;
-          const effortValue = reasoningEffortFor();
-          const maxTokens = outputTokenBudget();
-          return requireClient()
+          const effortValue = voicePin !== null ? voicePin.reasoningEffort : reasoningEffortFor();
+          const maxTokens = voicePin !== null ? voicePin.maxTokens : outputTokenBudget();
+          // Normal turns resolve the client per attempt so key rotation takes
+          // effect; pinned voice turns keep their exact provider + model.
+          const requestClient = voicePin !== null ? turnClient : requireClient();
+          const requestModel = voicePin !== null ? turnModel : activeModel;
+          return requestClient
             .streamCompletion({
               messages: outgoing,
-              model: activeModel,
+              model: requestModel,
               sessionId: affinityId,
               ...(req.noTools === true ? {} : { tools: [EXEC_TOOL] }),
               ...(maxTokens !== undefined ? { maxTokens } : {}),
@@ -1933,15 +2089,23 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         if (voiceTurn !== null && voiceTurn.intent.kind === "edit") {
           const changes = await readWorkspaceChanges(workspaceRoot).catch(() => ({ repository: false, status: "", patch: "" }));
           const resultId = randomUUID();
+          // Only files this turn's own write/edit tools touched are offered for
+          // undo; the snapshot taken before the turn holds their previous contents.
+          // Unrelated files edited meanwhile are never reverted.
+          const touchedFiles = [...(voiceTurnTouchedFiles ?? [])].sort();
+          voicePins.set(resultId, voiceTurn.pin);
+          voiceUndoTurns.set(resultId, { beforeSeq: voiceBeforeSeq, files: touchedFiles });
+          lastVoiceUndoId = resultId;
+          const shownFiles = touchedFiles.length > 0 ? touchedFiles : voiceTurn.intent.files;
           try {
-            const explained = await explainChange(voiceComplete, {
+            const explained = await explainChange(voiceCompleteFor(voiceTurn.pin), {
               lang: voiceTurn.lang,
               reply: voiceTurn.reply,
               diff:
                 changes.patch.length > 0
                   ? changes.patch
                   : "No text diff is available (the workspace may not be a git repository, or the change was not textual).",
-              files: voiceTurn.intent.files,
+              files: shownFiles,
               planSummary: voiceTurn.intent.summary,
             });
             if (bridge !== null) {
@@ -1951,7 +2115,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
                 lang: voiceTurn.reply,
                 reply: voiceTurn.reply,
                 inputLang: voiceTurn.lang,
-                files: voiceTurn.intent.files,
+                files: shownFiles,
                 summary: voiceTurn.intent.summary,
                 explanation: explained.explanation,
                 spoken: explained.spoken,
@@ -1969,7 +2133,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
                 lang: voiceTurn.reply,
                 reply: voiceTurn.reply,
                 inputLang: voiceTurn.lang,
-                files: voiceTurn.intent.files,
+                files: shownFiles,
                 summary: voiceTurn.intent.summary,
                 error: message,
                 diff: changes.patch.slice(0, 20_000),
@@ -2024,6 +2188,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         controller = null;
         activeVoicePolicy?.revoke();
         activeVoicePolicy = null;
+        voiceTurnTouchedFiles = null;
         ui.stopSpinner();
         saveState();
       }
@@ -2059,6 +2224,41 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       const nextProvider = entry !== undefined ? resolvedFromProfile(entry) : envMatch!;
       const nextClient = makeClient(nextProvider);
       const listedModels = entry !== undefined ? await catalogFor(entry) : (providerCatalogs.get(nextProvider.name) ?? { models: modelCatalog, error: null });
+      // Validate the requested model against this provider's catalogue. A
+      // catalogue id that belongs to another provider is refused; an id that
+      // no provider lists is treated as an intentional custom model id.
+      let resolvedModel = nextModel;
+      if (nextModel.length > 0) {
+        const targetHit =
+          listedModels.models.find((m) => m.id === nextModel) ??
+          listedModels.models.find((m) => m.id.toLowerCase() === nextModel.toLowerCase());
+        if (targetHit !== undefined) {
+          resolvedModel = targetHit.id;
+        } else {
+          let foreign: { provider: string; modelId: string } | null = null;
+          const candidates: Array<{ name: string; catalog: { models: ModelInfo[] } }> = [];
+          for (const other of await providerEntries()) {
+            if (other.name.toLowerCase() === nextProvider.name.toLowerCase()) continue;
+            candidates.push({ name: other.name, catalog: await catalogFor(other) });
+          }
+          if (provider !== null && provider.savedName === null && provider.name.toLowerCase() !== nextProvider.name.toLowerCase()) {
+            candidates.push({ name: provider.name, catalog: providerCatalogs.get(provider.name) ?? { models: modelCatalog } });
+          }
+          for (const other of candidates) {
+            const hit = other.catalog.models.find((m) => m.id.toLowerCase() === nextModel.toLowerCase());
+            if (hit !== undefined) {
+              foreign = { provider: other.name, modelId: hit.id };
+              break;
+            }
+          }
+          if (foreign !== null) {
+            ui.printError(
+              `Model "${nextModel}" belongs to provider "${foreign.provider}", not "${nextProvider.name}". Use /model ${foreign.provider}/${foreign.modelId}.`,
+            );
+            return false;
+          }
+        }
+      }
       if (listedModels.error instanceof ApiError && listedModels.error.kind === "auth" && !quietLimits) {
         ui.printWarning(
           "The API key for " + nextProvider.name + " was rejected (" + (describeApiError(listedModels.error).split("\n")[0] ?? "auth error") + ").",
@@ -2068,9 +2268,13 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       provider = nextProvider;
       client = nextClient;
       modelCatalog = listedModels.models;
-      if (nextModel.length > 0) activeModel = nextModel;
+      if (resolvedModel.length > 0) activeModel = resolvedModel;
       else if (!modelCatalog.some((m) => m.id === activeModel)) {
-        activeModel = nextProvider.model ?? pickDefaultModel(nextProvider.kind, modelCatalog) ?? (nextProvider.kind === "sarvam" ? DEFAULT_SARVAM_MODEL : "");
+        const profileDefault = nextProvider.model;
+        activeModel =
+          profileDefault !== undefined && (modelCatalog.length === 0 || modelCatalog.some((m) => m.id === profileDefault))
+            ? profileDefault
+            : (pickDefaultModel(nextProvider.kind, modelCatalog) ?? (nextProvider.kind === "sarvam" ? DEFAULT_SARVAM_MODEL : ""));
       }
       modelRevision += 1;
       if (nextProvider.savedName !== null) {
@@ -2116,11 +2320,25 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
     };
 
     /** Parse "provider/model" or a bare model id; returns the provider when one was given. */
-    const parseModelRef = (raw: string): { provider?: string; model: string } => {
+    const parseModelRef = (raw: string, providerNames?: ReadonlySet<string>): { provider?: string; model: string } => {
       const trimmed = raw.trim();
       const slash = trimmed.indexOf("/");
-      if (slash > 0) return { provider: trimmed.slice(0, slash), model: trimmed.slice(slash + 1) };
+      if (slash > 0) {
+        const prefix = trimmed.slice(0, slash);
+        // Without a known provider list, keep the historical provider/model split.
+        // With it, only treat the prefix as a provider when it names one; ids may contain "/".
+        if (providerNames === undefined || providerNames.has(prefix.toLowerCase())) {
+          return { provider: prefix, model: trimmed.slice(slash + 1) };
+        }
+      }
       return { model: trimmed };
+    };
+    /** Names that can prefix a model selection: saved providers plus the current environment provider. */
+    const providerNameSet = async (): Promise<Set<string>> => {
+      const names = new Set<string>();
+      for (const entry of await providerEntries()) names.add(entry.name.toLowerCase());
+      if (provider !== null) names.add(provider.name.toLowerCase());
+      return names;
     };
 
     const handleProviderCommand = async (arg: string): Promise<void> => {
@@ -2853,7 +3071,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         return;
       }
       const entries = await allModelEntries();
-      const ref = parseModelRef(wanted);
+      const ref = parseModelRef(wanted, await providerNameSet());
       const lower = wanted.toLowerCase();
       let match: (typeof entries)[number] | undefined;
       if (/^\d{1,2}$/.test(wanted)) {
@@ -2985,7 +3203,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         ui.printInfo("Use /model <provider>/<id> or /model <id> to switch.", { force: true });
         return;
       }
-      const ref = parseModelRef(wanted);
+      const ref = parseModelRef(wanted, await providerNameSet());
       if (ref.provider !== undefined) {
         await selectModel(ref.provider, ref.model);
         return;
@@ -3116,7 +3334,8 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         const providerName = String(params.provider ?? "").trim();
         const model = String(params.model ?? "").trim();
         if (providerName.length === 0) throw new Error("Missing provider.");
-        await selectModel(providerName, model);
+        const ok = await selectModel(providerName, model);
+        if (!ok) throw new Error(`Could not select model "${model || "(default)"}" on provider "${providerName}".`);
         return { selection: provider !== null ? { provider: provider.name, model: activeModel } : null };
       },
       setMode: (params) => handleModeCommand(String(params.mode ?? ""), false),
@@ -3263,7 +3482,9 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         const reply: ReplyLang = isReplyLang(params.reply) ? params.reply : isReplyLang(params.lang) ? params.lang : voiceLanguage();
         const lang: Lang = isLang(reply) ? reply : "hi-IN";
         const level: TeachLevel = params.level === "intermediate" ? "intermediate" : "beginner";
-        const question = await buildTeachQuestion(voiceComplete, {
+        const id = typeof params.id === "string" ? params.id.trim() : "";
+        const pin = id.length > 0 ? (voicePins.get(id) ?? null) : null;
+        const question = await buildTeachQuestion(voiceCompleteFor(pin), {
           lang,
           reply,
           diff,
@@ -3280,7 +3501,9 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         const reply: ReplyLang = isReplyLang(params.reply) ? params.reply : isReplyLang(params.lang) ? params.lang : voiceLanguage();
         const lang: Lang = isLang(reply) ? reply : "hi-IN";
         const level: TeachLevel = params.level === "intermediate" ? "intermediate" : "beginner";
-        return await buildTeachFeedback(voiceComplete, {
+        const id = typeof params.id === "string" ? params.id.trim() : "";
+        const pin = id.length > 0 ? (voicePins.get(id) ?? null) : null;
+        return await buildTeachFeedback(voiceCompleteFor(pin), {
           lang,
           reply,
           diff,
@@ -3290,10 +3513,32 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
           ...(typeof params.explanation === "string" && params.explanation.length > 0 ? { explanation: params.explanation } : {}),
         });
       },
-      voiceUndo: async () => {
+      voiceUndo: async (params) => {
+        const requestedId = typeof params.id === "string" ? params.id.trim() : "";
+        const key = requestedId.length > 0 ? requestedId : lastVoiceUndoId;
+        const entry = key !== null ? voiceUndoTurns.get(key) : undefined;
+        if (key === null || entry === undefined || entry.beforeSeq === null || entry.files.length === 0) {
+          return {
+            ok: true,
+            filesRestored: 0,
+            filesRemoved: 0,
+            remainingUndo: 0,
+            remainingRedo: 0,
+            message: "Nothing to undo: this voice turn did not change any files.",
+          };
+        }
         if (snapshots === null) throw new Error("Undo is only available in interactive sessions.");
-        const result = await snapshots.undo();
-        const message = formatSnapshotChange("Undid the last change", result);
+        // Scoped rollback: only the files this voice turn changed, from the
+        // snapshot taken just before that turn. Never whole-workspace undo().
+        const result = await snapshots.restoreFiles(entry.beforeSeq, entry.files);
+        if (result.ok) {
+          voiceUndoTurns.delete(key);
+          if (lastVoiceUndoId === key) lastVoiceUndoId = null;
+        }
+        const message =
+          result.ok && result.filesRestored === 0 && result.filesRemoved === 0
+            ? "Nothing to undo: this voice turn did not change any files."
+            : formatSnapshotChange("Undid the last voice change", result);
         bridge?.publishCatalog();
         return { message, ...result };
       },
@@ -3564,6 +3809,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
           updatedAt: loaded.parsed.updatedAt,
           mode: loaded.parsed.permissions?.mode ?? null,
           model: loaded.parsed.state?.model ?? loaded.parsed.header?.model ?? null,
+          provider: loaded.parsed.state?.provider ?? null,
           effort: loaded.parsed.state?.effort ?? null,
           history: loaded.parsed.history,
         };

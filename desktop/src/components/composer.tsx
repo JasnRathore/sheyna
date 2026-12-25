@@ -413,11 +413,19 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
     ? [{ id: currentValue, name: model, group: selectedProvider || "Current" }, ...groupedOptions]
     : groupedOptions;
   const chooseModel = (id: string) => {
+    // Option ids are "<provider>/<model id>"; the model id itself may contain "/".
     const slash = id.indexOf("/");
-    if (slash <= 0) return command("/model " + id);
-    command("/model " + id.slice(0, slash) + "/" + id.slice(slash + 1));
+    if (slash <= 0) return;
+    const provider = id.slice(0, slash);
+    const modelId = id.slice(slash + 1);
+    if (!modelId) return;
+    command("/model " + provider + "/" + modelId);
   };
-  const currentLabel = models.find((m) => m.id === model)?.name ?? (model || "Model");
+  const selectedGroup = groups.find((group) => group.provider === selectedProvider);
+  const currentLabel =
+    selectedGroup?.models.find((m) => m.id === model)?.name ??
+    models.find((m) => m.id === model)?.name ??
+    (model || "Model");
 
   return (
     <div className="relative">

@@ -17,13 +17,18 @@ type Props = {
 export function Combobox({ label, value, options, onChange, disabled, className, wrapperClassName, children, actions }: Props) {
   const [open, setOpen] = useState(false);
   const pick = (run: () => void) => () => { setOpen(false); run(); };
-  // Options with a group are shown under a heading per group, in first-seen order.
+  // Options with a group are shown under one heading per group, in first-seen order.
   const groups: { name: string; options: Option[] }[] = [];
+  const byName = new Map<string, Option[]>();
   for (const option of options) {
     const name = option.group ?? "";
-    const last = groups[groups.length - 1];
-    if (last !== undefined && last.name === name) last.options.push(option);
-    else groups.push({ name, options: [option] });
+    let list = byName.get(name);
+    if (list === undefined) {
+      list = [];
+      byName.set(name, list);
+      groups.push({ name, options: list });
+    }
+    list.push(option);
   }
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>

@@ -4,7 +4,7 @@
  */
 import path from "node:path";
 import type { ChatMessage } from "../openai-compat.js";
-import type { VoiceComplete } from "./complete.js";
+import { MAX_VOCABULARY_TERMS, type VoiceComplete } from "./complete.js";
 import type { Intent, Lang, ReplyLang } from "./types.js";
 import { languageName, replyInstruction, replyLanguageName } from "./types.js";
 
@@ -109,7 +109,7 @@ export function validateIntent(value: unknown): Intent {
 }
 
 function buildMessages(req: IntentRequest): ChatMessage[] {
-  const vocab = req.vocabulary !== undefined && req.vocabulary.length > 0 ? req.vocabulary.slice(0, 400) : [];
+  const vocab = req.vocabulary !== undefined && req.vocabulary.length > 0 ? req.vocabulary.slice(0, MAX_VOCABULARY_TERMS) : [];
   const reply = req.reply ?? req.lang;
   const system = [
     LANGUAGE_SYSTEM,
@@ -140,7 +140,7 @@ export async function requestIntent(complete: VoiceComplete, req: IntentRequest)
   for (let attempt = 1; attempt <= 2; attempt++) {
     let raw: string;
     try {
-      raw = await complete(messages, req.signal);
+      raw = await complete(messages, req.signal, { maxTokens: 300 });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       lastError = `The model request failed: ${message}`;

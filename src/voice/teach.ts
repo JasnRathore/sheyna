@@ -114,7 +114,7 @@ export function teachQuestionMessages(req: TeachRequest): ChatMessage[] {
 }
 
 export async function buildTeachQuestion(complete: VoiceComplete, req: TeachRequest): Promise<string> {
-  const raw = await complete(teachQuestionMessages(req), req.signal);
+  const raw = await complete(teachQuestionMessages(req), req.signal, { maxTokens: 220 });
   const question = raw.trim().replace(/^```[\s\S]*?```$/g, "").trim();
   if (question.length === 0) throw new Error("The model returned an empty teach-mode question.");
   return question;
@@ -151,6 +151,6 @@ export function parseTeachFeedback(raw: string): TeachFeedback {
 }
 
 export async function buildTeachFeedback(complete: VoiceComplete, req: TeachFeedbackRequest): Promise<TeachFeedback> {
-  const raw = await complete(teachFeedbackMessages(req), req.signal);
+  const raw = await complete(teachFeedbackMessages(req), req.signal, { maxTokens: 500 });
   return parseTeachFeedback(raw);
 }

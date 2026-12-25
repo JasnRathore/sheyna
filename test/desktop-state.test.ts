@@ -58,6 +58,51 @@ describe("desktop store", () => {
     assert.equal(store.lastCatalog!.sessions[0]!.settled, true);
   });
 
+  it("does not inherit the last live provider groups when loading a preview", () => {
+    let store: LiveStore = initialStore;
+    store = reduceStore(store, { type: "start", key: 1, cwd: "/work" });
+    store = reduceStore(store, {
+      type: "bridge",
+      key: 1,
+      event: {
+        ...catalog("sarvam"),
+        providerGroups: [
+          { provider: "sarvam", kind: "sarvam", baseUrl: "https://api.sarvam.ai/v2", selected: true, models: [{ id: "sarvam-105b", name: "Sarvam 105B" }] },
+        ],
+        selection: { provider: "sarvam", model: "sarvam-105b" },
+      },
+    });
+    store = reduceStore(store, { type: "openPreview", key: 2, cwd: "/work", id: "saved-1" });
+    store = reduceStore(store, {
+      type: "previewLoaded",
+      key: 2,
+      result: {
+        id: "saved-1",
+        title: "Old session",
+        workspace: "/work",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        mode: "edit",
+        model: "deepseek-v4.1-flash:free",
+        provider: "tokenharbour",
+        effort: "medium",
+        history: [{ kind: "user", text: "hi" }],
+      },
+    });
+    const preview = store.sessions[2]!.state.catalog!;
+    assert.equal(preview.provider, "tokenharbour");
+    assert.equal(preview.model, "deepseek-v4.1-flash:free");
+    assert.equal(preview.providerGroups, undefined);
+    assert.equal(preview.selection, undefined);
+    assert.deepEqual(preview.models, []);
+
+    store = reduceStore(store, { type: "openPreview", key: 3, cwd: "/work", id: "saved-2" });
+    store = reduceStore(store, { type: "previewLoaded", key: 3, result: null, error: "missing" });
+    const failed = store.sessions[3]!.state.catalog!;
+    assert.equal(failed.providerGroups, undefined);
+    assert.equal(failed.selection, undefined);
+    assert.equal(failed.provider, "");
+  });
+
   it("ignores duplicate exit events for an already-ended session", () => {
     let store: LiveStore = initialStore;
     store = reduceStore(store, { type: "start", key: 1, cwd: "/work" });

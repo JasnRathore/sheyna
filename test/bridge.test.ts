@@ -6,7 +6,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
-import { startFakeChat, type FakeChatOptions, type FakeTurn } from "./fake-chat.js";
+import { startFakeChat, type FakeChat, type FakeChatOptions, type FakeTurn } from "./fake-chat.js";
 
 const cliPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "dist", "cli.js");
 const F = "```";
@@ -16,7 +16,7 @@ interface BridgeOptions {
   apiKeys?: string[];
   apiKey?: string | null;
   args?: string[];
-  setup?: (home: string, cwd: string) => Promise<void>;
+  setup?: (home: string, cwd: string, fake: FakeChat) => Promise<void>;
 }
 
 const SAMPLE_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
@@ -26,7 +26,7 @@ async function startBridge(script: FakeTurn[], opts: BridgeOptions = {}) {
   const fake = await startFakeChat(script, fakeOpts);
   const home = await fsp.mkdtemp(path.join(os.tmpdir(), "bridge-home-"));
   const cwd = await fsp.mkdtemp(path.join(os.tmpdir(), "bridge-work-"));
-  await opts.setup?.(home, cwd);
+  await opts.setup?.(home, cwd, fake);
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([k]) => !/^(ANTHROPIC_|CLAUDE|SHEYNA_|SARVAM_|OPENAI_)/i.test(k)),
   );
@@ -506,6 +506,7 @@ describe("desktop bridge", () => {
       await fsp.mkdir(path.dirname(file), { recursive: true });
       const lines = [
         { type: "session", v: 1, id, workspace: bridge.cwd, createdAt: "2026-01-01T00:00:00.000Z", model: "m" },
+        { type: "state", model: "m", provider: "tokenharbour", pending: [] },
         { type: "user", text: "hello", at: "2026-01-01T00:00:01.000Z" },
         { type: "assistant", text: "hi", at: "2026-01-01T00:00:02.000Z" },
         { type: "permissions", mode: "ask", allShell: false, allWrites: false, prefixes: [], at: "2026-01-01T00:00:03.000Z" },
@@ -516,6 +517,7 @@ describe("desktop bridge", () => {
       assert.equal(response.id, 9);
       assert.equal(response.result.id, id);
       assert.equal(response.result.mode, "ask");
+      assert.equal(response.result.provider, "tokenharbour");
       assert.deepEqual(response.result.history, [
         { kind: "user", text: "hello" },
         { kind: "assistant", text: "hi" },
@@ -710,6 +712,57 @@ describe("desktop bridge", () => {
       assert.equal(messages[1]!.content, "earlier question");
       assert.equal(messages[2]!.content, "earlier answer");
       assert.ok(String(messages[3]!.content).endsWith("next step"));
+    } finally {
+      await bridge.stop();
+    }
+  });
+
+  it("restores a resumed session's provider and model together and refuses a foreign model", async () => {
+    const id = "20260101-000000-prov";
+    const bridge = await startBridge([{ text: "Resumed." }], {
+      args: ["--resume", id],
+      setup: async (home, cwd, fake) => {
+        const { getConfigPaths, saveProvider } = await import("../src/config.js");
+        const paths = getConfigPaths({ SHEYNA_HOME: home }, cwd);
+        await saveProvider(paths, {
+          name: "alpha",
+          kind: "openai-compatible",
+          baseUrl: fake.url,
+          apiKey: "saved-key",
+          model: "fake-small",
+          models: ["fake-large"],
+        });
+        await saveProvider(paths, {
+          name: "beta",
+          kind: "openai-compatible",
+          baseUrl: fake.url,
+          apiKey: "other-key",
+          model: "beta-only",
+          models: ["beta-only"],
+        });
+        await fsp.mkdir(path.join(home, "sessions"), { recursive: true });
+        const lines = [
+          { type: "session", v: 1, id, workspace: cwd, createdAt: "2026-01-01T00:00:00.000Z", model: "beta-only" },
+          { type: "state", model: "beta-only", provider: "alpha", pending: [] },
+          { type: "user", text: "old task", at: "2026-01-01T00:00:01.000Z" },
+          { type: "assistant", text: "old answer", at: "2026-01-01T00:00:02.000Z" },
+        ];
+        await fsp.writeFile(path.join(home, "sessions", id + ".jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
+      },
+    });
+    try {
+      await bridge.next("idle");
+      const catalog = await bridge.next("catalog");
+      assert.equal(catalog.provider, "alpha");
+      assert.equal(catalog.model, "fake-small", "a foreign catalogued model is replaced by the provider's own model");
+      const cfg = JSON.parse(await fsp.readFile(path.join(bridge.home, "config.json"), "utf8")) as { defaultModel?: unknown };
+      assert.equal(cfg.defaultModel, undefined, "attaching does not rewrite the saved default model");
+
+      bridge.send({ type: "submit", text: "go on" });
+      await bridge.next("idle");
+      const completion = bridge.fake.completions()[0]!;
+      assert.equal(completion.body.model, "fake-small");
+      assert.equal(completion.headers.authorization, "Bearer saved-key", "the provider's client and key switch with the model");
     } finally {
       await bridge.stop();
     }
