@@ -4,7 +4,7 @@
  * any supported language. The input language stays whatever the student spoke;
  * only the reply style changes.
  */
-import type { ReplyLang } from "./types.js";
+import type { Lang, ReplyLang } from "./types.js";
 
 const HINGLISH_RE = /\bhinglish\b|हिंग्लिश|हिंग्लीश|हिंग्लिशात/i;
 const ENGLISH_PATTERNS: readonly RegExp[] = [
@@ -51,4 +51,18 @@ export function detectReplyPreference(text: string): ReplyLang | undefined {
   if (found.length === 0) return undefined;
   found.sort((a, b) => a.index - b.index);
   return found[0]!.reply;
+}
+
+/**
+ * Pick the reply language for this turn and what to remember for later turns.
+ * A preference stated in the message wins and is remembered for the session;
+ * otherwise the remembered preference applies; otherwise reply in the input language.
+ */
+export function chooseReplyLanguage(
+  detected: ReplyLang | undefined,
+  remembered: ReplyLang | null,
+  inputLang: Lang,
+): { reply: ReplyLang; remembered: ReplyLang | null } {
+  if (detected !== undefined) return { reply: detected, remembered: detected };
+  return { reply: remembered ?? inputLang, remembered };
 }

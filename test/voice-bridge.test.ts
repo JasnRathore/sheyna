@@ -203,4 +203,127 @@ describe("voice harness over the desktop bridge", () => {
       await bridge.stop();
     }
   });
+
+  it("remembers a reply language for later normal chat turns until it is changed", async () => {
+    const bridge = await startBridge(
+      [{ text: "Sure, English." }, { text: "Still English." }, { text: "Theek hai, Hindi." }, { text: "Hindi continues." }, { text: "Fresh start." }],
+      async () => {},
+    );
+    try {
+      await bridge.next("idle");
+      await bridge.next("catalog");
+
+      bridge.send({ type: "submit", text: "hello, reply in English" });
+      await bridge.next("idle");
+      let messages = bridge.fake.completions().at(-1)!.body.messages as Array<{ role: string; content: unknown }>;
+      let user = String(messages.filter((m) => m.role === "user").at(-1)!.content);
+      assert.match(user, /Reply language: English/);
+      assert.match(user, /Write in English \(en-IN\)/);
+
+      // A follow-up without any mention of language still replies in English.
+      bridge.send({ type: "submit", text: "follow-up question" });
+      await bridge.next("idle");
+      messages = bridge.fake.completions().at(-1)!.body.messages as Array<{ role: string; content: unknown }>;
+      user = String(messages.filter((m) => m.role === "user").at(-1)!.content);
+      assert.match(user, /follow-up question/);
+      assert.match(user, /Reply language: English/);
+
+      // Asking for another reply language replaces the remembered one.
+      bridge.send({ type: "submit", text: "ab hindi me batao" });
+      await bridge.next("idle");
+      messages = bridge.fake.completions().at(-1)!.body.messages as Array<{ role: string; content: unknown }>;
+      user = String(messages.filter((m) => m.role === "user").at(-1)!.content);
+      assert.match(user, /Reply language: Hindi/);
+
+      bridge.send({ type: "submit", text: "ek aur sawal" });
+      await bridge.next("idle");
+      messages = bridge.fake.completions().at(-1)!.body.messages as Array<{ role: string; content: unknown }>;
+      user = String(messages.filter((m) => m.role === "user").at(-1)!.content);
+      assert.match(user, /Reply language: Hindi/);
+      assert.ok(!user.includes("Reply language: English"));
+
+      // A new conversation forgets the remembered reply language.
+      bridge.send({ type: "submit", text: "/new", silent: true });
+      await bridge.next("idle");
+      bridge.send({ type: "submit", text: "fresh question" });
+      await bridge.next("idle");
+      messages = bridge.fake.completions().at(-1)!.body.messages as Array<{ role: string; content: unknown }>;
+      user = String(messages.filter((m) => m.role === "user").at(-1)!.content);
+      assert.match(user, /fresh question/);
+      assert.ok(!user.includes("Reply language:"), "new conversation does not carry the old reply preference");
+
+      bridge.send({ type: "submit", text: "/exit", silent: true });
+      await bridge.next("closed");
+    } finally {
+      await bridge.stop();
+    }
+  });
+
+  it("keeps an asked reply language across voice/learn follow-ups", async () => {
+    const intent = JSON.stringify({ kind: "explain", summary: "Explain the login check in src/login.ts", files: ["src/login.ts"] });
+    const bridge = await startBridge(
+      [
+        { text: intent },
+        { text: "The login file exports a login flag." },
+        { text: intent },
+        { text: "It still exports a login flag." },
+      ],
+      async (cwd) => {
+        await fsp.mkdir(path.join(cwd, "src"), { recursive: true });
+        await fsp.writeFile(path.join(cwd, "src", "login.ts"), "export const login = false;\n", "utf8");
+      },
+    );
+    try {
+      await bridge.next("idle");
+      await bridge.next("catalog");
+
+      const first = await bridge.rpc<{ status: string; id: string; lang: string; reply: string; inputLang: string; intent: { kind: string } }>(
+        "voicePrepare",
+        { text: "login check samjhao, reply in English", lang: "auto" },
+      );
+      assert.equal(first.status, "confirm");
+      assert.equal(first.intent.kind, "explain");
+      assert.equal(first.reply, "en-IN");
+      assert.equal(first.inputLang, "hi-IN");
+      const intentPrompt = String((bridge.fake.completions()[0]!.body.messages as Array<{ content: unknown }>)[0]!.content);
+      assert.match(intentPrompt, /Write in English \(en-IN\)/);
+
+      await bridge.rpc("voiceApprove", { id: first.id, choice: "yes" });
+      await bridge.next("idle");
+      const firstAgent = (bridge.fake.completions()[1]!.body.messages as Array<{ role: string; content: unknown }>)
+        .filter((m) => m.role === "user")
+        .at(-1)!;
+      assert.match(String(firstAgent.content), /Write in English \(en-IN\)/);
+
+      // The next message does not mention a reply language and is spoken in Hindi;
+      // it must still get an English reply and explanation.
+      const second = await bridge.rpc<{ status: string; id: string; lang: string; reply: string; inputLang: string; intent: { kind: string } }>(
+        "voicePrepare",
+        { text: "mujhe samajh nahi aaya", lang: "auto" },
+      );
+      assert.equal(second.status, "confirm");
+      assert.equal(second.inputLang, "hi-IN");
+      assert.equal(second.reply, "en-IN");
+      assert.equal(second.lang, "en-IN");
+      const secondIntentPrompt = String((bridge.fake.completions()[2]!.body.messages as Array<{ content: unknown }>)[0]!.content);
+      assert.match(secondIntentPrompt, /Write in English \(en-IN\)/);
+      assert.match(secondIntentPrompt, /Write "summary" in the reply language: English/);
+
+      await bridge.rpc("voiceApprove", { id: second.id, choice: "yes" });
+      await bridge.next("idle");
+      const secondAgent = (bridge.fake.completions()[3]!.body.messages as Array<{ role: string; content: unknown }>)
+        .filter((m) => m.role === "user")
+        .at(-1)!;
+      assert.match(String(secondAgent.content), /Reply language: English/);
+      assert.match(String(secondAgent.content), /Write in English \(en-IN\)/);
+
+      // Starting a new conversation clears the remembered reply language.
+      bridge.send({ type: "submit", text: "/new", silent: true });
+      await bridge.next("idle");
+      bridge.send({ type: "submit", text: "/exit", silent: true });
+      await bridge.next("closed");
+    } finally {
+      await bridge.stop();
+    }
+  });
 });

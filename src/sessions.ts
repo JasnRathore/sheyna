@@ -23,6 +23,8 @@ export interface SessionState {
   carryOver: string | null;
   /** Summary for the current conversation generation, reused when a new conversation starts. */
   generationSeed?: string;
+  /** Reply language the student asked for in this conversation ("en-IN", "hinglish", ...). */
+  replyLang?: string;
   /** Permission mode the conversation was last told about. Absent in sessions saved before modes existed. */
   mode?: string;
   /** Effort level the conversation was last told about. */
@@ -188,12 +190,14 @@ function parseState(raw: Record<string, unknown>): SessionState | null {
   const totalCompletionTokens = positive(raw["totalCompletionTokens"]);
   const provider = nonEmpty(raw["provider"]);
   const affinityId = nonEmpty(raw["affinityId"]);
+  const replyLang = nonEmpty(raw["replyLang"]);
   return {
     model: raw["model"],
     ...(provider !== null ? { provider } : {}),
     pending,
     carryOver: nonEmpty(raw["carryOver"]),
     ...(nonEmpty(raw["generationSeed"]) !== null ? { generationSeed: nonEmpty(raw["generationSeed"]) as string } : {}),
+    ...(replyLang !== null ? { replyLang } : {}),
     ...(raw["rewound"] === true ? { rewound: true } : {}),
     ...(nonEmpty(raw["mode"]) !== null ? { mode: nonEmpty(raw["mode"]) as string } : {}),
     ...(nonEmpty(raw["effort"]) !== null ? { effort: nonEmpty(raw["effort"]) as string } : {}),

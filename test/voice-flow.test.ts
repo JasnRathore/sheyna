@@ -17,7 +17,7 @@ import {
   requestIntent,
   validateIntent,
 } from "../src/voice/intent.js";
-import { detectReplyPreference } from "../src/voice/reply.js";
+import { chooseReplyLanguage, detectReplyPreference } from "../src/voice/reply.js";
 import { resolveModelProfile, routeUtterance } from "../src/voice/router.js";
 import {
   assertInsideWorkspace,
@@ -560,5 +560,17 @@ describe("reply language preference (speak Hindi, reply in English or Hinglish)"
     const feedback = teachFeedbackMessages({ lang: "hi-IN", reply: "en-IN", diff: "d", level: "beginner", question: "q", answer: "a" });
     assert.match(String(feedback[1]!.content), /Write in English \(en-IN\)/);
     assert.ok(!String(feedback[1]!.content).includes("Write in Hindi (hi-IN)"));
+  });
+
+  it("remembers the asked reply language for later turns until it is changed", () => {
+    // A stated preference wins and is remembered for the conversation.
+    assert.deepEqual(chooseReplyLanguage("en-IN", null, "hi-IN"), { reply: "en-IN", remembered: "en-IN" });
+    // Later turns without a preference keep using what was remembered, even if the input language changes.
+    assert.deepEqual(chooseReplyLanguage(undefined, "en-IN", "hi-IN"), { reply: "en-IN", remembered: "en-IN" });
+    assert.deepEqual(chooseReplyLanguage(undefined, "hinglish", "hi-IN"), { reply: "hinglish", remembered: "hinglish" });
+    // No preference ever stated: reply in the input language and remember nothing.
+    assert.deepEqual(chooseReplyLanguage(undefined, null, "mr-IN"), { reply: "mr-IN", remembered: null });
+    // A new request replaces the remembered language.
+    assert.deepEqual(chooseReplyLanguage("hi-IN", "en-IN", "en-IN"), { reply: "hi-IN", remembered: "hi-IN" });
   });
 });

@@ -67,7 +67,7 @@ describe("parseSession", () => {
       row({ type: "new", at: "2026-12-21T10:00:05Z" }) +
       row({ type: "exchange", user: "c", assistant: "C", at: "2026-12-21T10:00:06Z" }) +
       row({ type: "state", model: "m", pending: [], carryOver: null, at: "2026-12-21T10:00:07Z" }) +
-      row({ type: "state", model: "m2", provider: "sarvam", pending: [{ ok: true, content: "r" }], carryOver: "sum", affinityId: "aff-1", contextChars: 42, threadSeq: 2, totalPromptTokens: 10, totalCompletionTokens: 5, at: "2026-12-21T10:00:08Z" }) +
+      row({ type: "state", model: "m2", provider: "sarvam", pending: [{ ok: true, content: "r" }], carryOver: "sum", affinityId: "aff-1", replyLang: "en-IN", contextChars: 42, threadSeq: 2, totalPromptTokens: 10, totalCompletionTokens: 5, at: "2026-12-21T10:00:08Z" }) +
       "{not json\n" +
       '{"type":"exchange","user":"partial';
     const p = parseSession(text);
@@ -77,6 +77,7 @@ describe("parseSession", () => {
     assert.equal(p.state?.model, "m2");
     assert.equal(p.state?.provider, "sarvam");
     assert.equal(p.state?.affinityId, "aff-1");
+    assert.equal(p.state?.replyLang, "en-IN");
     assert.equal(p.state?.contextChars, 42);
     assert.equal(p.state?.threadSeq, 2);
     assert.equal(p.state?.totalPromptTokens, 10);

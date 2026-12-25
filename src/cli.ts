@@ -137,13 +137,14 @@ import {
   isReplyLang,
   languageName,
   replyInstruction,
+  replyLanguageName,
   type Intent,
   type Lang,
   type ModelProfile,
   type ReplyLang,
   type Utterance,
 } from "./voice/types.js";
-import { detectReplyPreference } from "./voice/reply.js";
+import { chooseReplyLanguage, detectReplyPreference } from "./voice/reply.js";
 import { createSarvamSpeech, resolveSarvamKey, type SarvamSpeechClient } from "./voice/sarvam-speech.js";
 import { resolveModelProfile, routeUtterance, type RoutedInput, type TranslateFn } from "./voice/router.js";
 import { requestIntent } from "./voice/intent.js";
@@ -1211,6 +1212,11 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
     type ArmedVoiceTurn = { policy: VoicePolicy; promptText: string; intent: Intent; lang: Lang; reply: ReplyLang };
     let pendingVoiceTurn: PendingVoiceTurn | null = null;
     let armedVoiceTurn: ArmedVoiceTurn | null = null;
+    /** Reply language the student asked for earlier in this conversation ("reply in English"). */
+    let sessionReplyPref: ReplyLang | null = null;
+    /** User-message note that keeps a turn in the reply language the student asked for. */
+    const replyPromptNote = (reply: ReplyLang): string =>
+      `Reply language: ${replyLanguageName(reply)}. ${replyInstruction(reply)}`;
     let tuiVoiceOn = false;
     const voiceLanguage = (): Lang => (isLang(voiceSettings.lang) ? voiceSettings.lang : "hi-IN");
     /**
@@ -1300,7 +1306,11 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         };
       }
       // The student may speak Hindi but ask for an English/Hinglish reply ("reply in English").
-      const reply: ReplyLang = detectReplyPreference(text) ?? resolved.utterance.lang;
+      // That preference is remembered for the rest of the conversation until they ask for another.
+      const detectedReply = detectReplyPreference(text);
+      const pickedReply = chooseReplyLanguage(detectedReply, sessionReplyPref, resolved.utterance.lang);
+      sessionReplyPref = pickedReply.remembered;
+      const reply: ReplyLang = pickedReply.reply;
       const { intent } = await requestIntent(voiceComplete, {
         text: resolved.utterance.resolved,
         original: text,
@@ -1543,6 +1553,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         pending: pendingExec,
         carryOver,
         ...(generationSeed !== null ? { generationSeed } : {}),
+        ...(sessionReplyPref !== null ? { replyLang: sessionReplyPref } : {}),
         mode: toldMode,
         effort: toldEffort,
         project: toldProject,
@@ -1570,6 +1581,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       pendingExec = state !== null ? [...state.pending] : [];
       carryOver = state !== null ? state.carryOver : null;
       generationSeed = state?.generationSeed ?? null;
+      sessionReplyPref = isReplyLang(state?.replyLang) ? state.replyLang : null;
       messages = sessions !== null ? await sessions.readMessages(loaded.id) : [];
       affinityId = state?.affinityId ?? randomUUID();
       contextChars = state?.contextChars ?? historyChars(messages);
@@ -1674,6 +1686,10 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       const voiceTurn = armedVoiceTurn;
       armedVoiceTurn = null;
       activeVoicePolicy = voiceTurn !== null ? voiceTurn.policy : null;
+      // Any turn can set or change the reply language ("reply in English", "Hinglish me batao");
+      // it is remembered for the rest of this conversation.
+      const detectedReply = detectReplyPreference(text);
+      if (detectedReply !== undefined) sessionReplyPref = detectedReply;
       createdThisTurn = false;
       anyCompletedThisTurn = false;
       lastTurnError = null;
@@ -1684,6 +1700,8 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         const lines = (reader?.takeQueued(canSteer) ?? []).map((l) => l.trim()).filter((l) => l.length > 0);
         for (const line of lines) {
           steered.push(line);
+          const steerReply = detectReplyPreference(line);
+          if (steerReply !== undefined) sessionReplyPref = steerReply;
           sessionLog({ type: "user", text: line, steered: true });
           ui.printInfo("Sent to the model mid-task: " + clipText(line.replace(/\s+/g, " "), 80), { force: true });
         }
@@ -1734,12 +1752,20 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       }
       const spokenText = voiceTurn !== null ? voiceTurn.promptText : text;
       const baseForTurn = usedCarryOver ? `${carryOver}\n\n${spokenText}` : spokenText;
+      // Voice turns already carry their reply-language note in promptText.
+      const replyNote = voiceTurn === null && sessionReplyPref !== null ? replyPromptNote(sessionReplyPref) : null;
       const sentShellNotes = shellNotes.length;
       const attachedBlocks = preparedAttachments.included
         .filter((item) => item.kind === "text")
         .map((item) => formatAttachedText(item))
         .join("\n\n");
-      const promptParts = [...notices, ...shellNotes, baseForTurn, ...(attachedBlocks.length > 0 ? [attachedBlocks] : [])];
+      const promptParts = [
+        ...notices,
+        ...shellNotes,
+        baseForTurn,
+        ...(replyNote !== null ? [replyNote] : []),
+        ...(attachedBlocks.length > 0 ? [attachedBlocks] : []),
+      ];
       const promptForTurn = promptParts.join("\n\n");
 
       const complete = async (req: CompletionRequest): Promise<CompletionResult> => {
@@ -2458,6 +2484,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       contextChars: number;
       told: { mode: PermissionMode; effort: EffortLevel; project: string };
       snapshot: number | null;
+      replyPref: ReplyLang | null;
     }
     /** Cleared whenever the session moves to another conversation. */
     let checkpoints: Checkpoint[] = [];
@@ -2496,6 +2523,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       carryOver = target.carryOver;
       contextChars = target.contextChars;
       ({ mode: toldMode, effort: toldEffort, project: toldProject } = target.told);
+      sessionReplyPref = target.replyPref;
       shellNotes = [];
       checkpoints = checkpoints.slice(0, checkpoints.indexOf(target));
       sessionLog({ type: "rewind", dropped });
@@ -2527,6 +2555,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
             contextChars,
             told: { mode: toldMode, effort: toldEffort, project: toldProject },
             snapshot: snapshots?.currentSeq ?? null,
+            replyPref: sessionReplyPref,
           });
         }
         let result = await handleMessage(text, attachmentPaths);
@@ -3331,6 +3360,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
           carryOver = null;
           generationSeed = null;
           messages = [];
+          sessionReplyPref = null;
           affinityId = randomUUID();
           contextChars = 0;
           threadSeq = 0;
@@ -3836,6 +3866,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
                 exchanges = [];
                 pendingExec = [];
                 messages = [];
+                sessionReplyPref = null;
                 affinityId = randomUUID();
                 store.clear();
                 contextChars = 0;
