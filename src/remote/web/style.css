@@ -773,3 +773,106 @@ details.item[open] > summary {
   text-transform: none;
   letter-spacing: 0;
 }
+
+/* Touch layout: controls sit in thumb reach and are at least 44px */
+.title-wrap {
+  padding: 2px 8px;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.icon-btn {
+  width: 44px;
+  height: 44px;
+}
+.composer-wrap {
+  position: relative;
+}
+.toolbar {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin-bottom: 8px;
+}
+.toolbar .chip {
+  flex-shrink: 0;
+  height: 44px;
+  padding: 0 14px;
+  font-size: 13px;
+  max-width: 180px;
+}
+.composer {
+  border-radius: 24px;
+  padding: 4px;
+}
+.composer-row {
+  align-items: flex-end;
+  gap: 4px;
+  margin: 0;
+}
+.input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 11px 10px;
+}
+.latest {
+  bottom: calc(100% + 8px);
+  min-height: 44px;
+  padding: 0 18px;
+  white-space: nowrap;
+}
+.btn.small {
+  min-height: 44px;
+  font-size: 13px;
+}
+.reply-btn {
+  width: 44px;
+  height: 44px;
+}
+details.item > summary,
+.step-row > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+.prompt-card {
+  max-height: 65dvh;
+  overscroll-behavior: contain;
+}
+.prompt-code {
+  max-height: 20dvh;
+}
+.prompt-choices {
+  flex-direction: column;
+}
+.prompt-choices .btn {
+  width: 100%;
+  min-height: 48px;
+  overflow-wrap: anywhere;
+}
+.prompt-choices [data-action="deny-text"] {
+  order: -1;
+}
+
+/* Sessions open from the bottom, like every other sheet */
+.drawer {
+  top: auto;
+  right: 0;
+  width: auto;
+  max-height: 85dvh;
+  padding-top: 0;
+  border-right: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 18px 18px 0 0;
+  box-shadow: 0 -8px 30px #00000040;
+}
+.drawer-content {
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+.sheet {
+  overscroll-behavior: contain;
+}

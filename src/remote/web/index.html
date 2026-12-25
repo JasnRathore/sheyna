@@ -27,8 +27,6 @@
 
     <section id="main-screen" class="screen hidden">
       <header class="topbar">
-        <button id="menu-btn" class="icon-btn" aria-label="Open sessions">☰</button>
-        <img class="top-logo" src="/icon-192.png" alt="" width="28" height="28" />
         <div class="title-wrap">
           <div id="session-title" class="session-title">sheyna</div>
           <div id="workspace" class="workspace"></div>
@@ -37,25 +35,26 @@
       </header>
       <div id="conn-banner" class="banner hidden"></div>
       <main id="timeline" class="timeline"></main>
-      <button id="latest-btn" class="latest hidden">↓ Latest</button>
-
       <div id="composer-wrap" class="composer-wrap">
         <div id="prompt-card" class="prompt-card hidden"></div>
         <div id="voice-chips" class="voice-chips hidden"></div>
         <div id="voice-status" class="voice-status hidden"></div>
+        <div class="toolbar">
+          <button type="button" id="menu-btn" class="chip" aria-label="Open sessions">☰ Sessions</button>
+          <button type="button" id="mode-btn" class="chip" aria-label="Permission mode">Mode</button>
+          <button type="button" id="model-btn" class="chip model-chip" aria-label="Model">Model</button>
+          <button type="button" id="lang-btn" class="chip" aria-label="Voice language">Auto</button>
+        </div>
         <form id="composer" class="composer">
-          <textarea id="input" class="input" rows="1" placeholder="Describe a task, or type / for commands" aria-label="Message" autocomplete="off"></textarea>
           <div class="composer-row">
-            <button type="button" id="lang-btn" class="chip" aria-label="Voice language">Auto</button>
-            <button type="button" id="mode-btn" class="chip" aria-label="Permission mode">Mode</button>
-            <button type="button" id="model-btn" class="chip model-chip" aria-label="Model">Model</button>
-            <span class="grow"></span>
+            <textarea id="input" class="input" rows="1" placeholder="Task or /command" aria-label="Message" autocomplete="off"></textarea>
             <button type="button" id="mic-btn" class="icon-btn mic" aria-label="Hold to talk">🎤</button>
             <button type="button" id="stop-btn" class="icon-btn stop hidden" aria-label="Stop task">■</button>
             <button type="submit" id="send-btn" class="icon-btn send" aria-label="Send">↑</button>
           </div>
           <div id="composer-status" class="composer-status"></div>
         </form>
+        <button id="latest-btn" class="latest hidden">↓ Latest</button>
       </div>
 
       <div id="drawer-backdrop" class="backdrop hidden"></div>

@@ -628,7 +628,7 @@ function renderPrompt(): void {
     : q.kind === "approval" || q.kind === "write-approval"
       ? `<input id="prompt-input" class="prompt-input" placeholder="Or say what to do instead" ${disabled ? "disabled" : ""}>`
       : "";
-  const sendButton = isText || q.kind === "approval" || q.kind === "write-approval" ? `<button class="btn primary" data-action="${isText ? "answer-text" : "deny-text"}" ${disabled ? "disabled" : ""}>${isText ? "Send" : "Deny with note"}</button>` : "";
+  const sendButton = isText || q.kind === "approval" || q.kind === "write-approval" ? `<button class="btn ${isText ? "primary" : ""}" data-action="${isText ? "answer-text" : "deny-text"}" ${disabled ? "disabled" : ""}>${isText ? "Send" : "Deny with note"}</button>` : "";
   box.classList.remove("hidden");
   box.innerHTML = `<div class="prompt-title">${escapeHtml(title)}</div>${code ? `<pre class="prompt-code">${escapeHtml(code)}</pre>` : ""}${inputRow}<div class="prompt-choices">${buttons}${sendButton}</div>`;
 }
@@ -652,12 +652,32 @@ function renderVoiceStatus(): void {
   status.classList.toggle("error", !recording && !transcribing && voiceError.length > 0);
 }
 
+// The Android back button closes an open drawer or sheet instead of leaving the app.
+let backSyncQueued = false;
+function syncBackButton(): void {
+  // Coalesce: closing drawer and sheet together must only go back once.
+  if (backSyncQueued) return;
+  backSyncQueued = true;
+  setTimeout(() => {
+    const open = !$("drawer").classList.contains("hidden") || !$("sheet").classList.contains("hidden");
+    const pushed = history.state?.overlay === true;
+    if (open && !pushed) history.pushState({ overlay: true }, "");
+    if (!open && pushed) {
+      // history.back() is async, so stay locked until it lands.
+      window.addEventListener("popstate", () => (backSyncQueued = false), { once: true });
+      history.back();
+    } else backSyncQueued = false;
+  });
+}
+
 function closeDrawer(): void {
+  syncBackButton();
   $("drawer").classList.add("hidden");
   $("drawer-backdrop").classList.add("hidden");
 }
 
 async function openDrawer(): Promise<void> {
+  syncBackButton();
   $("drawer").classList.remove("hidden");
   $("drawer-backdrop").classList.remove("hidden");
   const content = $("drawer-content");
@@ -696,11 +716,13 @@ async function openDrawer(): Promise<void> {
 }
 
 function closeSheet(): void {
+  syncBackButton();
   $("sheet").classList.add("hidden");
   $("sheet-backdrop").classList.add("hidden");
 }
 
 function openSheet(title: string, bodyHtml: string): void {
+  syncBackButton();
   $("sheet-content").innerHTML = `<div class="sheet-head"><strong>${escapeHtml(title)}</strong><button class="icon-btn" data-action="close-sheet" aria-label="Close">×</button></div>${bodyHtml}`;
   $("sheet").classList.remove("hidden");
   $("sheet-backdrop").classList.remove("hidden");
@@ -973,7 +995,8 @@ function bindEvents(): void {
     render();
   });
   $("input").addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    // On touch keyboards Enter adds a new line; the send button submits.
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !matchMedia("(pointer: coarse)").matches) {
       event.preventDefault();
       void submitMessage();
     }
@@ -983,6 +1006,11 @@ function bindEvents(): void {
     sendInput({ type: "interrupt" });
   });
   $("menu-btn").addEventListener("click", () => void openDrawer());
+  document.querySelector(".title-wrap")!.addEventListener("click", () => void openDrawer());
+  window.addEventListener("popstate", () => {
+    closeDrawer();
+    closeSheet();
+  });
   $("drawer-backdrop").addEventListener("click", closeDrawer);
   $("sheet-backdrop").addEventListener("click", closeSheet);
   $("new-session-btn").addEventListener("click", () => {
@@ -1157,7 +1185,14 @@ function bindEvents(): void {
   });
 }
 
-bindEvents();
-void boot().catch((err) => {
-  showPairScreen(err instanceof Error ? err.message : String(err));
-});
+const mobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+const forceMobile = new URLSearchParams(location.search).has("mobile");
+if (!mobileDevice && !forceMobile) {
+  // Desktop browsers get the full desktop app UI at /desktop/.
+  location.replace("/desktop/" + location.search + location.hash);
+} else {
+  bindEvents();
+  void boot().catch((err) => {
+    showPairScreen(err instanceof Error ? err.message : String(err));
+  });
+}

@@ -29,11 +29,11 @@ function Shot({ src, alt, sizes }: { src: StaticImageData; alt: string; sizes: s
 const noteIcons = {
   "Lean context": CraftScissors,
   "Permissions": CoralKey,
-  "Learn mode": Checkmark,
+  "Voice input": Checkmark,
   "Attachments": TinyPaperclip,
   "No direct file or network access": CircleRing,
   "History": LoopArrowOrange,
-  "Teach mode": Rocket,
+  "Spoken replies": Rocket,
   "tools.agent.run": SparkleFour,
   "git diff | sheyna": CurlyArrow,
   "Sessions": FloppyDisk,
@@ -46,8 +46,8 @@ const noteIcons = {
 };
 
 const wall = [
-  [["m", "Only what a script passes to text() returns to the model.", "Lean context"], ["l", "Four modes: plan, ask, edit, auto.", "Permissions"], ["s", "Learn mode shows a plan first. No files change until you say yes.", "Learn mode"], ["m", "Attach text files and images.", "Attachments"]],
-  [["l", "Scripts run in a sandbox.", "No direct file or network access"], ["m", "Rewind the conversation, and restore files too.", "History"], ["s", "Teach mode asks one question about the change.", "Teach mode"], ["m", "Delegate to a sub-agent with its own context.", "tools.agent.run"]],
+  [["m", "Only what a script passes to text() returns to the model.", "Lean context"], ["l", "Four modes: plan, ask, edit, auto.", "Permissions"], ["s", "Hold the mic and speak in Hindi, Marathi or English, then edit the transcript.", "Voice input"], ["m", "Attach text files and images.", "Attachments"]],
+  [["l", "Scripts run in a sandbox.", "No direct file or network access"], ["m", "Rewind the conversation, and restore files too.", "History"], ["s", "Turn on Read replies aloud to hear completed assistant replies.", "Spoken replies"], ["m", "Delegate to a sub-agent with its own context.", "tools.agent.run"]],
   [["m", "Pipe a diff straight in.", "git diff | sheyna"], ["l", "Your history stays on your machine.", "Sessions"], ["m", "Allow, ask and deny rules.", "Rules"], ["s", "Skills and custom commands.", "Extend it"]],
   [["m", "Summarise long chats automatically.", "Compaction"], ["m", "Shell children do not inherit provider API keys.", "Safety"], ["s", "Several API keys per provider.", "Providers"], ["m", "A desktop app with a changes review panel.", "Desktop"]],
 ] as const;
@@ -113,12 +113,13 @@ export default function Home() {
               {["Code in the", "language you", "think in."].map((l) => <span key={l} className="s-hero">{l} </span>)}
             </h1>
             <p className="s-hero" data-rise="" style={{ "--d": "90ms" } as React.CSSProperties}>
-              Ask in Hindi, Marathi, English or Hinglish. sheyna is a coding agent for your desktop and terminal that runs on <strong>your own model</strong>.
+              Ask in Hindi, Marathi, English or Hinglish. sheyna is a coding agent for your desktop and terminal that runs on <strong>your own model</strong>.{" "}
+              <span className="hero-say s-hero">You can speak to it in Hindi or Marathi.</span>
             </p>
             <div className="actions s-hero">
               <div className="s-hero" data-rise="" style={{ "--d": "180ms" } as React.CSSProperties}><Buttons source /></div>
               <div className="award s-hero" data-rise="" style={{ "--d": "240ms" } as React.CSSProperties}>
-                <strong className="s-hero">New: voice and Learn mode</strong>
+                <strong className="s-hero">New: voice input and spoken replies</strong>
                 <span className="install">npm install &amp;&amp; npm run build</span>
               </div>
             </div>
