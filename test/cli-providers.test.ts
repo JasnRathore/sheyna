@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
-import { loadConfig, saveActiveProvider, saveProvider } from "../src/config.js";
+import { loadConfig, saveActiveProvider, saveDefaultModel, saveProvider } from "../src/config.js";
 import { SARVAM_BASE_URL } from "../src/providers.js";
 import { startFakeChat, type FakeChat } from "./fake-chat.js";
 
@@ -99,10 +99,13 @@ describe("provider setup and management", () => {
     assert.match(result.stderr, /Saved provider custom/);
     assert.match(result.stdout, /Hello from the fake model\./);
     const cfg = await loadConfig({ ...(await import("../src/config.js")).getConfigPaths({ SHEYNA_HOME: home }, path.join(tmpRoot, "u")) });
-    assert.equal(cfg?.activeProvider, "custom");
+    assert.deepEqual(cfg?.defaultModel, { provider: "custom", model: "fake-large" });
     assert.equal(cfg?.providers?.["custom"]?.kind, "openai-compatible");
     assert.equal(cfg?.providers?.["custom"]?.baseUrl, server.url);
     assert.equal(cfg?.providers?.["custom"]?.apiKey, "test-key");
+    assert.equal(cfg?.providers?.["custom"]?.keys?.[0]?.id, "default");
+    assert.equal(cfg?.providers?.["custom"]?.keys?.[0]?.apiKey, "test-key");
+    assert.equal(cfg?.providers?.["custom"]?.activeKeyId, "default");
     assert.equal(cfg?.providers?.["custom"]?.model, "fake-large");
     assert.equal(server.completions()[0]?.headers.authorization, "Bearer test-key");
   });
@@ -138,12 +141,12 @@ describe("provider setup and management", () => {
     await saveProvider(paths, { name: "sarvam", kind: "sarvam", baseUrl: SARVAM_BASE_URL, apiKey: "sk_sarvam_x", model: "sarvam-105b" });
     await saveActiveProvider(paths, "sarvam");
 
-    // SHEYNA_BASE_URL wins for this run, so the active provider stays the environment endpoint.
+    // SHEYNA_BASE_URL wins for this run; saved profiles are listed without an "active" marker.
     const result = await runCli(["-i"], workspace, env, "/provider list\n/exit\n");
     assert.equal(result.code, 0, result.stderr);
-    assert.match(result.stderr, /Current: environment/);
-    assert.match(result.stderr, /sarvam\s+sarvam\s+\(key saved\)/);
-    assert.match(result.stderr, /use <name>/);
+    assert.match(result.stderr, /sarvam\s+sarvam\s+\(1 key\)/);
+    assert.match(result.stderr, /key add <name>/);
+    assert.doesNotMatch(result.stderr, /Current: environment/);
   });
 
   it("/provider add saves a new profile, switches to it and sends requests with its key", async () => {
@@ -167,17 +170,17 @@ describe("provider setup and management", () => {
     );
     assert.equal(result.code, 0, result.stderr);
     assert.match(result.stderr, /Saved provider local/);
-    assert.match(result.stderr, /Switched to provider local/);
+    assert.match(result.stderr, /Added provider "local"/);
     assert.match(result.stdout, /Switched answer\./);
-    // The message after the switch was sent with the new provider's key.
+    // Adding a provider does not switch the selection: the env provider still serves the turn.
     const completion = server.completions()[server.completions().length - 1];
-    assert.equal(completion?.headers.authorization, "Bearer local-secret");
+    assert.equal(completion?.headers.authorization, "Bearer env-key");
 
     const { getConfigPaths } = await import("../src/config.js");
     const paths = getConfigPaths({ SHEYNA_HOME: home }, path.join(tmpRoot, "u"));
     const cfg = await loadConfig(paths);
-    assert.equal(cfg?.activeProvider, "local");
-    assert.equal(cfg?.providers?.["local"]?.apiKey, "local-secret");
+    assert.deepEqual(cfg?.providers?.["local"]?.keys, [{ id: "default", apiKey: "local-secret" }]);
+    assert.equal(cfg?.providers?.["local"]?.model, "fake-large");
   });
 
   it("/provider remove deletes a saved profile", async () => {
@@ -221,5 +224,99 @@ describe("provider setup and management", () => {
     assert.equal(result.code, 0, result.stderr);
     assert.match(result.stderr, /Could not verify the API key/);
     assert.doesNotMatch(result.stderr, /Saved provider broken/);
+  });
+
+  it("rotates to the next saved key when one is rejected with 401", async () => {
+    // The first completion rejects the key with 401; the retry with the next key succeeds.
+    const server = await fake([{ httpError: { status: 401 } }, { text: "Served by the good key." }], { apiKeys: ["bad-key", "good-key"] });
+    const workspace = path.join(tmpRoot, "rotate-ws");
+    const home = path.join(tmpRoot, "rotate-home");
+    await fsp.mkdir(workspace, { recursive: true });
+    const { getConfigPaths } = await import("../src/config.js");
+    const paths = getConfigPaths({ SHEYNA_HOME: home }, path.join(tmpRoot, "u"));
+    await saveProvider(paths, {
+      name: "rot",
+      kind: "openai-compatible",
+      baseUrl: server.url,
+      keys: [
+        { id: "bad", apiKey: "bad-key" },
+        { id: "good", apiKey: "good-key" },
+      ],
+      activeKeyId: "bad",
+      model: "fake-large",
+    });
+    // The last used model selects the provider; there is no active provider to switch.
+    await saveDefaultModel(paths, { provider: "rot", model: "fake-large" });
+    const result = await runCli(
+      ["-i"],
+      workspace,
+      { SHEYNA_HOME: home, HOME: home, USERPROFILE: home },
+      ["hello", "/exit"].join("\n") + "\n",
+    );
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /Served by the good key\./);
+    assert.match(result.stderr, /trying the next saved key/);
+    const completions = server.completions();
+    assert.equal(completions[0]?.headers.authorization, "Bearer bad-key");
+    assert.equal(completions[1]?.headers.authorization, "Bearer good-key", "the retry uses the next saved key");
+    const cfg = await loadConfig(paths);
+    assert.equal(cfg?.providers?.["rot"]?.activeKeyId, "good", "the working key becomes the provider's active key");
+  });
+
+  it("lists every provider's models grouped and switches with /model <provider>/<id>", async () => {
+    const server = await fake([{ text: "On the other provider." }], { apiKeys: ["a-key", "b-key"] });
+    const workspace = path.join(tmpRoot, "grouped-ws");
+    const home = path.join(tmpRoot, "grouped-home");
+    await fsp.mkdir(workspace, { recursive: true });
+    const { getConfigPaths } = await import("../src/config.js");
+    const paths = getConfigPaths({ SHEYNA_HOME: home }, path.join(tmpRoot, "u"));
+    await saveProvider(paths, { name: "alpha", kind: "openai-compatible", baseUrl: server.url, apiKey: "a-key", model: "fake-large" });
+    await saveProvider(paths, { name: "beta", kind: "openai-compatible", baseUrl: server.url, apiKey: "b-key", model: "fake-small" });
+    await saveDefaultModel(paths, { provider: "alpha", model: "fake-large" });
+    const result = await runCli(
+      ["-i"],
+      workspace,
+      { SHEYNA_HOME: home, HOME: home, USERPROFILE: home },
+      ["/models", "/model beta/fake-small", "hello", "/exit"].join("\n") + "\n",
+    );
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stderr, /▾ alpha/);
+    assert.match(result.stderr, /▸ beta/);
+    assert.match(result.stderr, /Model set to fake-small on beta/);
+    assert.match(result.stdout, /On the other provider\./);
+    assert.equal(server.completions()[0]?.headers.authorization, "Bearer b-key", "picking a model switches the provider and its key");
+  });
+
+  it("manages several keys per provider through /provider key commands", async () => {
+    const server = await fake([], { apiKeys: ["first-key", "second-key"] });
+    const workspace = path.join(tmpRoot, "keycmd-ws");
+    const home = path.join(tmpRoot, "keycmd-home");
+    await fsp.mkdir(workspace, { recursive: true });
+    const { getConfigPaths } = await import("../src/config.js");
+    const paths = getConfigPaths({ SHEYNA_HOME: home }, path.join(tmpRoot, "u"));
+    await saveProvider(paths, { name: "srv", kind: "openai-compatible", baseUrl: server.url, apiKey: "first-key", model: "fake-large" });
+    await saveDefaultModel(paths, { provider: "srv", model: "fake-large" });
+    const result = await runCli(
+      ["-i"],
+      workspace,
+      { SHEYNA_HOME: home, HOME: home, USERPROFILE: home },
+      [
+        "/provider key add srv work",
+        "Work key",
+        "second-key",
+        "/provider keys srv",
+        "/provider key use srv work",
+        "/provider keys srv",
+        "/provider key remove srv work",
+        "/exit",
+      ].join("\n") + "\n",
+    );
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stderr, /Added key work to srv/);
+    assert.match(result.stderr, /work\s+Work key/);
+    assert.match(result.stderr, /srv now uses key work/);
+    assert.match(result.stderr, /Removed key work from srv/);
+    const cfg = await loadConfig(paths);
+    assert.deepEqual(cfg?.providers?.["srv"]?.keys?.map((k) => k.id), ["default"]);
   });
 });

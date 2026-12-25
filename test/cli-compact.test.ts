@@ -10,7 +10,9 @@ import { startFakeChat, systemText, type FakeChat, type FakeChatOptions, type Fa
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cliPath = path.join(projectRoot, "dist", "cli.js");
 const ROOT_UUID = "00000000-0000-4000-8000-000000000000";
-const SMALL_WINDOW: FakeChatOptions = { models: [{ id: "fake-large", name: "Large Model", context_length: 2000 }] };
+const SMALL_WINDOW: FakeChatOptions = { models: [{ id: "fake-large", name: "Large Model", context_length: 2000 }] };
+const F = "```";
+const execBlock = (code: string): string => `${F}exec\n${code}\n${F}\n`;
 
 interface RunResult {
   code: number | null;
@@ -105,6 +107,35 @@ describe("compaction (fake OpenAI-compatible API)", () => {
     assert.match(third, /second task/);
   });
 
+  it("compacts mid-turn and keeps going when the context fills during a turn", async () => {
+    // A long tool reply fills the small window mid-turn; the turn compacts and
+    // carries the summary into its own next request instead of stopping.
+    const step = 'const r = await tools.fs.listDir({ path: "." }); text("lots", "y".repeat(3000));';
+    const { result, completions } = await run(
+      "midturn",
+      [
+        { text: `${F}exec\n${step}\n${F}\n` },
+        { text: "SUMMARY: mid-turn handoff." },
+        { text: "Kept working." },
+      ],
+      ["--no-session", "--interactive"],
+      "do a big job\n/exit\n",
+      SMALL_WINDOW,
+    );
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stderr, /The conversation is about \d+% full; compacting it and continuing\./);
+    assert.match(result.stderr, /Compacted the conversation/);
+    assert.equal(result.stdout, "Kept working.\n");
+    assert.equal(completions.length, 3, "tool step, summary request, continuation");
+    // The continuation is the SAME turn: it carries the summary plus the last exec result.
+    const continuation = completions[2]!.body;
+    assert.match(systemText(completions[2]!), /You are sheyna/, "the conversation restarted with instructions");
+    assert.match(String(continuation.prompt), /<previous_conversation_summary>/);
+    assert.match(String(continuation.prompt), /mid-turn handoff/);
+    assert.match(String(continuation.prompt), /<exec_result status="ok">/);
+    assert.equal(continuation.messages.length, 2, "the old thread is gone");
+  });
+
   it("--compact-at 0 turns auto-compaction off", async () => {
     const { result, fake, completions } = await run(
       "off",

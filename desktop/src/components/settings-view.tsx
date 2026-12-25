@@ -130,7 +130,7 @@ export type SettingsViewProps = {
   providers: string[];
   activeProvider: string;
   providerKind?: ProviderKind;
-  models: { id: string; name: string; contextWindow?: number }[];
+  model?: string;
   baseUrl: string;
   projects: string[];
   hiddenProjects: string[];
@@ -139,7 +139,6 @@ export type SettingsViewProps = {
   setReopenLast: (value: boolean) => void;
   startMinimized: boolean;
   setStartMinimized: (value: boolean) => void;
-  command: (text: string) => void;
   addProject: () => void;
   hideProject: (path: string) => void;
   restoreProject: (key: string) => void;
@@ -193,7 +192,7 @@ export function SettingsView({
   providers,
   activeProvider,
   providerKind,
-  models,
+  model,
   baseUrl,
   projects,
   hiddenProjects,
@@ -202,7 +201,6 @@ export function SettingsView({
   setReopenLast,
   startMinimized,
   setStartMinimized,
-  command,
   addProject,
   hideProject,
   restoreProject,
@@ -219,8 +217,11 @@ export function SettingsView({
   const [checkingOne, setCheckingOne] = useState<Record<string, boolean>>({});
   const [editingKeyFor, setEditingKeyFor] = useState<string | null>(null);
   const [keyDraft, setKeyDraft] = useState("");
+  const [keyLabelDraft, setKeyLabelDraft] = useState("");
   const [keyBusy, setKeyBusy] = useState<Record<string, boolean>>({});
   const [providerProfiles, setProviderProfiles] = useState<Record<string, ProviderProfile>>({});
+  /** The model in use: the last used default, or the one this session picked. */
+  const selectedModel = model;
 
   // Startup state
   const [launchOnBoot, setLaunchOnBoot] = useState(false);
@@ -404,31 +405,51 @@ export function SettingsView({
     }
   };
 
-  const handleSaveProviderKey = async (name: string, rawKey: string) => {
+  const handleAddProviderKey = async (name: string, rawKey: string, label: string) => {
     const trimmed = rawKey.trim();
     if (!trimmed) return;
     setProviderNotice(null);
-    const profile = providerProfiles[name];
-    const check = checks[name];
-    const isCurrent = name === activeProvider;
-    const kind = profile?.kind ?? check?.kind ?? (isCurrent ? providerKind : undefined);
-    const profileBaseUrl = profile?.baseUrl ?? check?.baseUrl ?? (isCurrent ? baseUrl : "");
-    if (!kind) {
-      setProviderNotice({ level: "error", text: `Could not determine the settings for "${name}". Check it and try again.` });
-      return;
-    }
     setKeyBusy((prev) => ({ ...prev, [name]: true }));
     try {
-      const res = await request<{ provider: ProviderProfile; providers: string[] }>("saveProvider", {
+      const res = await request<{ provider: ProviderProfile }>("addProviderKey", {
         name,
-        kind,
-        baseUrl: profileBaseUrl,
         apiKey: trimmed,
+        ...(label.trim().length > 0 ? { label: label.trim() } : {}),
       });
       setProviderProfiles((prev) => ({ ...prev, [name]: res.provider }));
       setEditingKeyFor(null);
       setKeyDraft("");
-      setProviderNotice({ level: "ok", text: `Updated API key for "${name}".` });
+      setKeyLabelDraft("");
+      setProviderNotice({ level: "ok", text: `Added a key to "${name}".` });
+      void loadProviderProfiles();
+    } catch (err) {
+      setProviderNotice({ level: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setKeyBusy((prev) => ({ ...prev, [name]: false }));
+    }
+  };
+
+  const handleSetActiveProviderKey = async (name: string, id: string) => {
+    setProviderNotice(null);
+    setKeyBusy((prev) => ({ ...prev, [name]: true }));
+    try {
+      const res = await request<{ provider: ProviderProfile }>("setActiveProviderKey", { name, id });
+      setProviderProfiles((prev) => ({ ...prev, [name]: res.provider }));
+      setProviderNotice({ level: "ok", text: `"${name}" now uses key "${id}".` });
+    } catch (err) {
+      setProviderNotice({ level: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setKeyBusy((prev) => ({ ...prev, [name]: false }));
+    }
+  };
+
+  const handleRemoveProviderKey = async (name: string, id: string) => {
+    setProviderNotice(null);
+    setKeyBusy((prev) => ({ ...prev, [name]: true }));
+    try {
+      const res = await request<{ provider: ProviderProfile }>("removeProviderKey", { name, id });
+      setProviderProfiles((prev) => ({ ...prev, [name]: res.provider }));
+      setProviderNotice({ level: "ok", text: `Removed key "${id}" from "${name}".` });
     } catch (err) {
       setProviderNotice({ level: "error", text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -1025,18 +1046,13 @@ export function SettingsView({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-medium">
-                  {activeProvider ? `Active provider: ${activeProvider}` : "No active provider"}
+                  {selectedModel ? `Selected model: ${activeProvider ? activeProvider + " / " : ""}${selectedModel}` : "No model selected"}
                 </span>
                 {providerKind && <Badge variant="secondary" className="text-[10px]">{kindLabel(providerKind)}</Badge>}
               </div>
               <div className="text-muted-foreground mt-0.5 truncate text-[11px]" title={baseUrl}>
                 {baseUrl || "Using the default endpoint."}
               </div>
-              {models.length > 0 && (
-                <div className="text-muted-foreground mt-1 text-[11px]">
-                  Models: {models.map((m) => m.name).join(", ")}
-                </div>
-              )}
             </div>
           </div>
 
@@ -1076,7 +1092,9 @@ export function SettingsView({
               const kind = profile?.kind ?? check?.kind ?? (isCurrent ? providerKind : undefined);
               const url = profile?.baseUrl ?? check?.baseUrl ?? (isCurrent ? baseUrl : "");
               const summaryParts = [kindLabel(kind), url].filter(Boolean);
-              if (profile?.model) summaryParts.push(`model ${profile.model}`);
+              const keys = profile?.keys ?? [];
+              const activeKey = keys.find((k) => k.id === profile?.activeKeyId) ?? keys[0];
+              if (keys.length > 0) summaryParts.push(`${keys.length} ${keys.length === 1 ? "key" : "keys"}, using ${activeKey?.id ?? "default"}`);
               const summary = summaryParts.join(" · ");
               const error = check && check.status !== "valid" ? check.error ?? (check.status === "missing" ? "No API key saved." : "Check failed.") : null;
               return (
@@ -1085,7 +1103,7 @@ export function SettingsView({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-sm font-medium">{name}</span>
-                        {isCurrent && <Badge variant="secondary" className="text-[10px]">active</Badge>}
+                        {isCurrent && <Badge variant="secondary" className="text-[10px]">in use</Badge>}
                         {check?.status === "valid" && (
                           <Badge variant="outline" className="border-add/40 text-add text-[10px]">
                             valid{typeof check.modelCount === "number" ? ` · ${check.modelCount} ${check.modelCount === 1 ? "model" : "models"}` : ""}
@@ -1126,11 +1144,6 @@ export function SettingsView({
                           >
                             <RefreshCw className={cn("size-3.5", checking && "animate-spin")} />
                           </Button>
-                          {!isCurrent && (
-                            <Button variant="outline" size="sm" disabled={updating} onClick={() => command("/provider use " + name)}>
-                              Use
-                            </Button>
-                          )}
                           <Button
                             variant={isEditingKey ? "secondary" : "outline"}
                             size="sm"
@@ -1139,14 +1152,16 @@ export function SettingsView({
                               if (isEditingKey) {
                                 setEditingKeyFor(null);
                                 setKeyDraft("");
+                                setKeyLabelDraft("");
                               } else {
                                 setEditingKeyFor(name);
                                 setKeyDraft("");
+                                setKeyLabelDraft("");
                               }
                             }}
                           >
                             <KeyRound className="size-3.5" />
-                            {isEditingKey ? "Cancel" : "Set key"}
+                            {isEditingKey ? "Cancel" : "Add key"}
                           </Button>
                           <Button
                             variant="ghost"
@@ -1163,32 +1178,79 @@ export function SettingsView({
                     </div>
                   </div>
 
+                  {keys.length > 0 && (
+                    <div className="flex flex-col gap-1 border-t pt-2">
+                      {keys.map((key) => {
+                        const active = key.id === (activeKey?.id ?? "default");
+                        const keyCheck = check?.keys?.find((k) => k.keyId === key.id);
+                        return (
+                          <div key={key.id} className="flex items-center gap-2 text-xs">
+                            <span className="truncate font-mono">{key.id}</span>
+                            {key.label && <span className="text-muted-foreground truncate">{key.label}</span>}
+                            {active && <Badge variant="secondary" className="text-[10px]">in use</Badge>}
+                            {keyCheck?.status === "valid" && <Badge variant="outline" className="border-add/40 text-add text-[10px]">valid</Badge>}
+                            {keyCheck?.status === "invalid" && <Badge variant="destructive" className="text-[10px]">invalid</Badge>}
+                            <span className="flex-1" />
+                            {!active && (
+                              <Button variant="ghost" size="sm" disabled={updating} onClick={() => void handleSetActiveProviderKey(name, key.id)}>
+                                Use
+                              </Button>
+                            )}
+                            {keys.length > 1 && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="text-muted-foreground hover:text-destructive size-6"
+                                title={"Remove key " + key.id}
+                                disabled={updating}
+                                onClick={() => void handleRemoveProviderKey(name, key.id)}
+                              >
+                                <Trash2 className="size-3" />
+                              </Button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {isEditingKey && (
-                    <div className="flex items-center gap-2 border-t pt-2">
-                      <input
-                        type="password"
-                        autoFocus
-                        value={keyDraft}
-                        onChange={(e) => setKeyDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && keyDraft.trim()) void handleSaveProviderKey(name, keyDraft);
-                          if (e.key === "Escape") {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setEditingKeyFor(null);
-                            setKeyDraft("");
-                          }
-                        }}
-                        placeholder={kind === "sarvam" ? "New Sarvam API key" : "New API key"}
-                        className="bg-background border-input focus-visible:border-ring focus-visible:ring-ring/50 min-w-0 flex-1 rounded-md border px-2.5 py-1.5 font-mono text-xs outline-none focus-visible:ring-2"
-                      />
-                      <Button
-                        size="sm"
-                        disabled={updating || !keyDraft.trim()}
-                        onClick={() => void handleSaveProviderKey(name, keyDraft)}
-                      >
-                        {updating ? "Saving…" : "Save"}
-                      </Button>
+                    <div className="flex flex-col gap-2 border-t pt-2">
+                      <div className="flex items-center gap-2">
+                        <input
+                          value={keyLabelDraft}
+                          onChange={(e) => setKeyLabelDraft(e.target.value)}
+                          placeholder="Label (optional, for example work)"
+                          className="bg-background border-input focus-visible:border-ring focus-visible:ring-ring/50 min-w-0 flex-1 rounded-md border px-2.5 py-1.5 text-xs outline-none focus-visible:ring-2"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="password"
+                          autoFocus
+                          value={keyDraft}
+                          onChange={(e) => setKeyDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && keyDraft.trim()) void handleAddProviderKey(name, keyDraft, keyLabelDraft);
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setEditingKeyFor(null);
+                              setKeyDraft("");
+                              setKeyLabelDraft("");
+                            }
+                          }}
+                          placeholder={kind === "sarvam" ? "New Sarvam API key" : "New API key"}
+                          className="bg-background border-input focus-visible:border-ring focus-visible:ring-ring/50 min-w-0 flex-1 rounded-md border px-2.5 py-1.5 font-mono text-xs outline-none focus-visible:ring-2"
+                        />
+                        <Button
+                          size="sm"
+                          disabled={updating || !keyDraft.trim()}
+                          onClick={() => void handleAddProviderKey(name, keyDraft, keyLabelDraft)}
+                        >
+                          {updating ? "Saving…" : "Save"}
+                        </Button>
+                      </div>
                     </div>
                   )}
                 </div>

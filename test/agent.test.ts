@@ -5,6 +5,9 @@ import type { PreparedAttachment } from "../src/attachments.js";
 import type { CompletionResult, TokenUsage } from "../src/openai-compat.js";
 import { runExec, type ExecResult } from "../src/sandbox.js";
 import {
+  CONTINUE_AFTER_EMPTY_RESPONSE,
+  CONTINUE_AFTER_OUTPUT_LIMIT,
+  FINAL_STEP_PROMPT,
   PENDING_RESULTS_NOTE,
   buildExecResultMessage,
   withPendingResults,
@@ -295,10 +298,14 @@ describe("web turn loop", () => {
     assert.deepEqual(seen[1], {}, "exec follow-ups must not resend images or instructions");
   });
 
-  it("stops at max_turns and reports it", async () => {
+  it("asks for a tool-less final step when max_turns runs out, then ends the turn", async () => {
     const env = makeEnv();
     const warnings: string[] = [];
-    const { complete, requests } = scripted([0, 1, 2].map(() => ({ text: execBlock('text("again")') })));
+    const { complete, requests } = scripted([
+      { text: execBlock('text("again")') },
+      { text: execBlock('text("again")') },
+      { text: "Here is where things stand." },
+    ]);
     const summary = await runTurn({
       ...baseOpts,
       maxTurns: 2,
@@ -306,10 +313,41 @@ describe("web turn loop", () => {
       runExec: env.runExec,
       ui: { onWarning: (m) => warnings.push(m) },
     });
+    // Two tool steps, then one final tool-less request that summarises.
+    assert.equal(summary.stopReason, "end_turn");
+    assert.equal(summary.requests, 3);
+    assert.equal(requests.length, 3);
+    assert.equal(warnings.some((w) => /max-turns/.test(w)), false, "the model was not cut off");
+    assert.match(requests[2]?.prompt ?? "", new RegExp(FINAL_STEP_PROMPT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  });
+
+  it("ends the turn as max_turns when the final step still asks for tools", async () => {
+    const env = makeEnv();
+    const warnings: string[] = [];
+    const { complete, requests } = scripted([0, 1].map(() => ({ text: execBlock('text("again")') })));
+    const summary = await runTurn({
+      ...baseOpts,
+      maxTurns: 1,
+      complete,
+      runExec: env.runExec,
+      ui: { onWarning: (m) => warnings.push(m) },
+    });
     assert.equal(summary.stopReason, "max_turns");
-    assert.equal(summary.requests, 2);
+    assert.equal(summary.requests, 2, "one tool step plus the refused final step");
     assert.equal(requests.length, 2);
     assert.ok(warnings.some((w) => /max-turns/.test(w)));
+  });
+
+  it("has no request cap when maxTurns is not given", async () => {
+    const env = makeEnv();
+    const { complete, requests } = scripted([
+      ...Array.from({ length: 12 }, () => ({ text: execBlock('text("more")') })),
+      { text: "All done." },
+    ]);
+    const summary = await runTurn({ ...baseOpts, maxTurns: undefined, complete, runExec: env.runExec });
+    assert.equal(summary.stopReason, "end_turn");
+    assert.equal(summary.requests, 13);
+    assert.equal(requests.length, 13);
   });
 
   it("reports refusal and max_tokens stop reasons", async () => {
@@ -323,12 +361,78 @@ describe("web turn loop", () => {
     assert.equal(refusal.stopReason, "refusal");
     assert.ok(warnings.some((w) => /declined/.test(w)));
 
+    // A truncated reply is continued automatically (up to twice); only a
+    // third one in a row ends the turn as max_tokens.
+    const warnings2: string[] = [];
     const truncated = await runTurn({
       ...baseOpts,
-      complete: scripted([{ text: "cut off", stopReason: "max_tokens" }]).complete,
+      complete: scripted([
+        { text: "cut off", stopReason: "max_tokens" },
+        { text: "cut off", stopReason: "max_tokens" },
+        { text: "cut off", stopReason: "max_tokens" },
+      ]).complete,
       runExec: makeEnv().runExec,
+      ui: { onWarning: (m) => warnings2.push(m) },
     });
     assert.equal(truncated.stopReason, "max_tokens");
+    assert.equal(truncated.requests, 3);
+    assert.ok(warnings2.some((w) => /output limit/.test(w)));
+  });
+
+  it("continues automatically when a reply is cut off at the output limit", async () => {
+    const warnings: string[] = [];
+    const { complete, requests } = scripted([
+      { text: "Half a sentence", stopReason: "max_tokens" },
+      { text: " and the rest." },
+    ]);
+    const summary = await runTurn({
+      ...baseOpts,
+      complete,
+      runExec: makeEnv().runExec,
+      ui: { onWarning: (m) => warnings.push(m) },
+    });
+    assert.equal(summary.stopReason, "end_turn");
+    assert.equal(summary.requests, 2);
+    assert.equal(requests[1]?.prompt, CONTINUE_AFTER_OUTPUT_LIMIT);
+    assert.equal(warnings.length, 0);
+  });
+
+  it("continues automatically when the model replies with nothing visible", async () => {
+    const { complete, requests } = scripted([{ text: "   " }, { text: "Here is the answer." }]);
+    const summary = await runTurn({ ...baseOpts, complete, runExec: makeEnv().runExec });
+    assert.equal(summary.stopReason, "end_turn");
+    assert.equal(summary.requests, 2);
+    assert.equal(requests[1]?.prompt, CONTINUE_AFTER_EMPTY_RESPONSE);
+  });
+
+  it("gives up on empty replies after two continuations", async () => {
+    const { complete, requests } = scripted([{ text: "" }, { text: "" }, { text: "" }]);
+    const summary = await runTurn({ ...baseOpts, complete, runExec: makeEnv().runExec });
+    assert.equal(summary.stopReason, "end_turn");
+    assert.equal(summary.requests, 3);
+    assert.equal(requests.length, 3);
+  });
+
+  it("compacts mid-turn and carries the summary into the continuation", async () => {
+    const env = makeEnv();
+    const { complete, requests } = scripted([
+      { text: execBlock('text("step one")') },
+      { text: "carried on from the summary" },
+    ]);
+    let compactions = 0;
+    const summary = await runTurn({
+      ...baseOpts,
+      complete,
+      runExec: env.runExec,
+      compact: async () => {
+        compactions += 1;
+        return "<previous_conversation_summary>\nhandoff\n</previous_conversation_summary>";
+      },
+    });
+    assert.equal(compactions, 1);
+    assert.equal(summary.stopReason, "end_turn");
+    assert.match(requests[1]?.prompt ?? "", /<previous_conversation_summary>/);
+    assert.match(requests[1]?.prompt ?? "", /step one/);
   });
 
   it("does not run an exec block that was cut off by max_tokens", async () => {
@@ -538,10 +642,31 @@ describe("pending exec results", () => {
     assert.ok(requests[0]?.prompt.startsWith("CUSTOM NOTE\n\n"));
   });
 
-  it("reports results produced on the last allowed turn when max_turns stops the loop", async () => {
+  it("delivers the last step's results to the tool-less final step", async () => {
+    const reported: ExecOutcome[][] = [];
+    const { complete, requests } = scripted([
+      { text: execBlock('text("precious output")') },
+      { text: "Wrapped up." },
+    ]);
+    const summary = await runTurn({
+      ...baseOpts,
+      maxTurns: 1,
+      complete,
+      runExec: makeEnv().runExec,
+      onPendingResults: (outcomes) => reported.push(outcomes),
+    });
+    assert.equal(summary.stopReason, "end_turn");
+    assert.deepEqual(reported, [[]], "nothing was left undelivered");
+    assert.match(requests[1]?.prompt ?? "", /precious output/);
+  });
+
+  it("keeps results pending when the final step still asks for tools", async () => {
     const reported: ExecOutcome[][] = [];
     const warnings: string[] = [];
-    const { complete } = scripted([{ text: execBlock('text("precious output")') }]);
+    const { complete } = scripted([
+      { text: execBlock('text("precious output")') },
+      { text: execBlock('text("more")') },
+    ]);
     const summary = await runTurn({
       ...baseOpts,
       maxTurns: 1,
@@ -551,7 +676,10 @@ describe("pending exec results", () => {
       ui: { onWarning: (m) => warnings.push(m) },
     });
     assert.equal(summary.stopReason, "max_turns");
-    assert.deepEqual(reported, [[{ ok: true, content: "precious output" }]]);
+    assert.equal(reported.length, 1);
+    assert.equal(reported[0]!.length, 1, "the refused final call is reported as pending");
+    assert.equal(reported[0]![0]!.ok, false);
+    assert.match(reported[0]![0]!.content, /final step/);
     assert.ok(warnings.some((w) => /max-turns/.test(w)));
   });
 

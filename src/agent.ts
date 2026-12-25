@@ -1,6 +1,9 @@
 import type { PreparedAttachment } from "./attachments.js";
 import type { CompletionResult, TokenUsage, ToolDefinition } from "./openai-compat.js";
 import {
+  CONTINUE_AFTER_EMPTY_RESPONSE,
+  CONTINUE_AFTER_OUTPUT_LIMIT,
+  FINAL_STEP_PROMPT,
   buildExecResultMessage,
   buildMisfenceNudge,
   withPendingResults,
@@ -54,6 +57,8 @@ export interface CompletionRequest {
    * returns true, the transport stops reading and resolves with the text so far.
    */
   shouldStop?: () => boolean;
+  /** Send the request without native tool definitions (final step, continuations). */
+  noTools?: boolean;
 }
 
 /**
@@ -97,8 +102,13 @@ export interface RunTurnOptions {
   instructions: string;
   /** True when this is the first message of a new conversation. */
   firstMessage: boolean;
-  /** Maximum number of model round-trips for this user request. */
-  maxTurns: number;
+  /**
+   * Maximum number of model round-trips for this user request. When the budget
+   * runs out the model gets one last request with a "final step" note and no
+   * tools, so it can summarise instead of stopping mid-task. Undefined means no
+   * cap: the context window and auto-compaction bound the turn instead.
+   */
+  maxTurns?: number;
   /** Runs the model's script (sandbox + host tools + store). Receives the turn signal. */
   runExec: (code: string, signal?: AbortSignal) => Promise<ExecResult>;
   /**
@@ -133,8 +143,29 @@ export interface RunTurnOptions {
    * ignored, and transports that can cancel the stream do so. Default false.
    */
   stopAtFirstExec?: boolean;
+  /**
+   * Compact the conversation mid-turn when the context estimate nears the
+   * limit, instead of waiting for the next user message. Returns the handoff
+   * summary to carry into the continuation, or null when nothing was compacted.
+   */
+  compact?: CompactDuringTurn;
   /** Images attached to the user's message (sent with the first request of the turn). */
   images?: PreparedAttachment[];
+  /**
+   * When true, no native tool definitions are sent: the request is plain chat.
+   * Used for the tool-less final step and for automatic continuations.
+   */
+  noTools?: boolean;
+}
+
+/** Options for {@link RunTurnOptions.compact}. */
+export interface CompactDuringTurn {
+  /**
+   * Called between requests. When the context estimate is near the limit, the
+   * host compacts the conversation and returns the handoff summary to seed the
+   * continuation prompt; null when nothing was compacted.
+   */
+  (): Promise<string | null>;
 }
 
 function abortError(): Error {
@@ -159,6 +190,11 @@ export function formatToolResult(result: ExecResult): string {
 
 const INTERRUPTED_BEFORE_START = "Not run: the user interrupted the turn before this script started.";
 const INTERRUPTED_MID_RUN = "Interrupted by the user before this script finished.";
+
+/** Automatic continuations allowed for a reply cut off at the output token limit. */
+const MAX_OUTPUT_LIMIT_CONTINUATIONS = 2;
+/** Automatic continuations allowed for a reply with no visible output. */
+const MAX_EMPTY_CONTINUATIONS = 2;
 
 /**
  * Code Mode turn loop.
@@ -196,10 +232,28 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnSummary> {
   };
 
   try {
-    for (let step = 0; step < opts.maxTurns; step++) {
-      throwIfAborted(opts.signal);
+    // The request budget is a soft limit. When it runs out the model gets one
+    // last request with no tools (the "final step"), so it can summarise
+    // instead of being cut off mid-task. Undefined means no budget at all.
+    const maxTurns = opts.maxTurns ?? Number.POSITIVE_INFINITY;
+    /** Tool steps used so far. */
+    let step = 0;
+    /** Requests made, including automatic continuations (which cost no budget). */
+    let request = 0;
+    let finalStep = false;
+    let outputLimitContinuations = 0;
+    let emptyContinuations = 0;
+    /** Set for automatic continuations, which run without tools. */
+    let noToolsNext = false;
+    /** Set when a mid-turn compaction restarted the conversation. */
+    let restarted = false;
 
-      if (step === 0) {
+    for (;;) {
+      throwIfAborted(opts.signal);
+      const noTools = finalStep || noToolsNext;
+      noToolsNext = false;
+
+      if (request === 0) {
         if (unsent.length > 0) {
           prompt = withPendingResults(opts.prompt, unsent, {
             wrapUserMessage: false,
@@ -208,10 +262,24 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnSummary> {
         } else {
           prompt = opts.prompt;
         }
+      } else if (opts.compact !== undefined) {
+        // Compact mid-turn when the context is nearly full, and carry the
+        // handoff summary into this continuation instead of stopping the turn.
+        const summary = await opts.compact();
+        if (summary !== null) {
+          // The conversation restarted, so the instructions go out again.
+          restarted = true;
+          if (nextToolResults !== undefined && nextToolResults.length > 0) {
+            const lastResult = nextToolResults[nextToolResults.length - 1]!;
+            lastResult.content = summary + "\n\n" + lastResult.content;
+          } else {
+            prompt = prompt.length > 0 ? summary + "\n\n" + prompt : summary;
+          }
+        }
       }
 
       let textStarted = false;
-      const stopAtFirstExec = opts.stopAtFirstExec === true;
+      const stopAtFirstExec = opts.stopAtFirstExec === true && !noTools;
       const filter = new ExecStreamFilter(
         (prose) => {
           if (!textStarted) {
@@ -233,14 +301,16 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnSummary> {
         result = await opts.complete({
           prompt: nextToolResults !== undefined ? "" : prompt,
           ...(nextToolResults !== undefined ? { toolResults: nextToolResults } : {}),
-          ...(step === 0 && opts.firstMessage ? { instructions: opts.instructions } : {}),
-          ...(step === 0 && opts.images !== undefined && opts.images.length > 0 ? { images: opts.images } : {}),
+          ...(request === 0 && opts.firstMessage ? { instructions: opts.instructions } : {}),
+          ...(restarted ? { instructions: opts.instructions } : {}),
+          ...(request === 0 && opts.images !== undefined && opts.images.length > 0 ? { images: opts.images } : {}),
           onTextDelta: (delta) => {
             gotDelta = true;
             raw += delta;
             filter.push(delta);
           },
           ...(stopAtFirstExec ? { shouldStop: () => filter.halted } : {}),
+          ...(noTools ? { noTools: true } : {}),
           ...(opts.signal ? { signal: opts.signal } : {}),
         });
         // Tolerate transports that resolve without streaming deltas.
@@ -265,6 +335,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnSummary> {
       // The model accepted this prompt (and anything carried in it).
       unsent = [];
       requests++;
+      request++;
       if (result.usage !== null) usage = result.usage;
 
       const nativeCalls = result.toolCalls ?? [];
@@ -301,6 +372,21 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnSummary> {
       } else {
         blocks = filter.execBlocks.map((code) => ({ code }));
       }
+
+      // The final step has no tools: a tool call there is refused and ends the
+      // turn. The refused call is reported as an error result so nothing the
+      // model produced is lost when the next message carries it over.
+      if (finalStep && blocks.length > 0) {
+        stopReason = "max_turns";
+        ui.onWarning?.("The model asked for more tools on the final step of this request, so they were not run.");
+        unsent = blocks.map((block) => ({
+          ok: false,
+          content: "Not run: this was the final step of the request, so tools are unavailable.",
+          ...(block.toolCallId !== undefined ? { toolCallId: block.toolCallId } : {}),
+        }));
+        break;
+      }
+
       if (blocks.length === 0) {
         if (
           opts.nudgeMisfencedCode !== false &&
@@ -313,6 +399,30 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnSummary> {
           ui.onInfo?.("The model put tool-calling code in a non-`exec` fence, so nothing ran. Asking it to resend it as `exec`.");
           nextToolResults = undefined;
           prompt = buildMisfenceNudge();
+          continue;
+        }
+        // A reply cut off at the output token limit is continued automatically,
+        // instead of ending the turn mid-sentence.
+        if (result.stopReason === "max_tokens" && outputLimitContinuations < MAX_OUTPUT_LIMIT_CONTINUATIONS) {
+          outputLimitContinuations += 1;
+          ui.onInfo?.("The reply hit the output limit; continuing automatically.");
+          nextToolResults = undefined;
+          prompt = CONTINUE_AFTER_OUTPUT_LIMIT;
+          noToolsNext = true;
+          continue;
+        }
+        // A reply with no visible output at all gets the same treatment.
+        if (
+          result.stopReason !== "refusal" &&
+          result.stopReason !== "max_tokens" &&
+          raw.trim().length === 0 &&
+          emptyContinuations < MAX_EMPTY_CONTINUATIONS
+        ) {
+          emptyContinuations += 1;
+          ui.onInfo?.("The model replied with nothing visible; asking it to continue.");
+          nextToolResults = undefined;
+          prompt = CONTINUE_AFTER_EMPTY_RESPONSE;
+          noToolsNext = true;
           continue;
         }
         if (result.stopReason === "refusal") {
@@ -384,30 +494,59 @@ export async function runTurn(opts: RunTurnOptions): Promise<TurnSummary> {
 
       unsent = outcomes;
       throwIfAborted(opts.signal);
-      // Only when another request follows, or the message would be stranded.
-      const typed = step + 1 < opts.maxTurns ? (opts.steer?.() ?? []) : [];
-      const last = outcomes[outcomes.length - 1];
-      // Kept on the outcome, so it is still delivered if this next request fails.
-      if (typed.length > 0 && last !== undefined) last.userNote = typed.join("\n\n");
+
+      // This tool step used one unit of the budget.
+      step += 1;
+      const budgetSpent = step >= maxTurns;
+
+      // Build the next request's tool results or prompt.
       if (native) {
         nextToolResults = outcomes.map((outcome) => ({
           toolCallId: outcome.toolCallId ?? "call_unknown",
           name: "exec",
-          content:
-            outcome.content +
-            (outcome.userNote !== undefined
-              ? "\n\n" + STEER_NOTE + "\n<user_message>\n" + outcome.userNote + "\n</user_message>"
-              : ""),
+          content: outcome.content,
         }));
         prompt = "";
       } else {
         nextToolResults = undefined;
         prompt = buildExecResultMessage(outcomes);
       }
+
+      if (budgetSpent) {
+        if (finalStep) {
+          // The final step still produced tool calls; nothing more runs this turn.
+          stopReason = "max_turns";
+          break;
+        }
+        // One last tool-less request so the model can say where things stand.
+        finalStep = true;
+        if (nextToolResults !== undefined && nextToolResults.length > 0) {
+          const lastResult = nextToolResults[nextToolResults.length - 1]!;
+          lastResult.content = lastResult.content + "\n\n" + FINAL_STEP_PROMPT;
+        } else {
+          prompt = prompt.length > 0 ? prompt + "\n\n" + FINAL_STEP_PROMPT : FINAL_STEP_PROMPT;
+        }
+        ui.onInfo?.("That was the last tool step of this request; asking the model to summarise what is left.");
+        continue;
+      }
+
+      // Messages typed while the turn ran are handed over with the results.
+      const typed = opts.steer?.() ?? [];
+      if (typed.length > 0) {
+        const note = typed.join("\n\n");
+        if (nextToolResults !== undefined && nextToolResults.length > 0) {
+          const lastResult = nextToolResults[nextToolResults.length - 1]!;
+          lastResult.content = lastResult.content + "\n\n" + STEER_NOTE + "\n<user_message>\n" + note + "\n</user_message>";
+        } else {
+          prompt = prompt + "\n\n" + STEER_NOTE + "\n<user_message>\n" + note + "\n</user_message>";
+        }
+      }
     }
 
     if (stopReason === "max_turns") {
-      ui.onWarning?.(`Stopped after ${opts.maxTurns} model requests (--max-turns). Send another message to continue.`);
+      ui.onWarning?.(
+        `Stopped after ${requests} model requests (--max-turns). Send another message to continue.`,
+      );
     }
 
     reportPending();

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { runTurn, type Complete, type TurnUi } from "../src/agent.js";
 import type { CompletionResult } from "../src/openai-compat.js";
-import { buildMisfenceNudge } from "../src/prompt.js";
+import { CONTINUE_AFTER_OUTPUT_LIMIT, buildMisfenceNudge } from "../src/prompt.js";
 import { runExec, type ExecResult } from "../src/sandbox.js";
 import { findMisfencedToolCode } from "../src/toolparse.js";
 import type { RuntimeTools } from "../src/tools/types.js";
@@ -115,11 +115,19 @@ describe("misfenced tool code nudge", () => {
     for (const reply of [
       { text: fenced("js", "console.log(1);") },
       { text: fenced("js", CALL), stopReason: "refusal" },
-      { text: fenced("js", CALL), stopReason: "max_tokens" },
     ]) {
       const { complete } = scripted([reply]);
       const summary = await runTurn({ ...base, complete, runExec: env().runExec });
       assert.equal(summary.requests, 1);
     }
+    // A truncated reply is not nudged either: it is continued automatically instead.
+    const { complete, prompts } = scripted([
+      { text: fenced("js", CALL), stopReason: "max_tokens" },
+      { text: "Done." },
+    ]);
+    const summary = await runTurn({ ...base, complete, runExec: env().runExec });
+    assert.equal(summary.requests, 2);
+    assert.equal(summary.stopReason, "end_turn");
+    assert.equal(prompts[1], CONTINUE_AFTER_OUTPUT_LIMIT);
   });
 });

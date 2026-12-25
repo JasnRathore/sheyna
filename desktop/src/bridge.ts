@@ -48,20 +48,38 @@ export type TokenUsage = {
   cachedPromptTokens?: number;
 };
 export type ProviderKind = "sarvam" | "openai-compatible";
+export type ProviderKey = {
+  id: string;
+  label?: string;
+  apiKey: string;
+  lastUsedAt?: number;
+};
 export type ProviderProfile = {
   name: string;
   kind: ProviderKind;
   baseUrl: string;
+  keys?: ProviderKey[];
+  activeKeyId?: string;
+  /** Legacy single-key mirror of the active key. */
   apiKey?: string;
   models?: string[];
   model?: string;
   maxTokens?: number;
+};
+export type ProviderKeyCheck = {
+  keyId: string;
+  label?: string;
+  status: "valid" | "invalid" | "missing" | "error";
+  modelCount?: number;
+  models?: string[];
+  error?: string;
 };
 export type ProviderCheckResult = {
   name: string;
   status: "valid" | "invalid" | "missing" | "error";
   kind: ProviderKind;
   baseUrl: string;
+  keys?: ProviderKeyCheck[];
   modelCount?: number;
   models?: string[];
   error?: string;
@@ -70,14 +88,27 @@ export type ProviderCheckResult = {
 export type ExportedProvidersBundle = {
   version: 1;
   exportedAt: string;
+  defaultModel?: { provider: string; model: string } | null;
   activeProvider: string | null;
   providers: Record<string, ProviderProfile>;
+};
+export type ProviderGroup = {
+  provider: string;
+  kind: ProviderKind;
+  baseUrl: string;
+  selected: boolean;
+  models: { id: string; name: string; contextWindow?: number }[];
+  error?: string;
 };
 export type Catalog = {
   saved?: boolean;
   model: string; mode: string; effort: string; thinking: boolean; sessionId: string | null;
   provider: string; providerKind: ProviderKind; baseUrl: string;
   models: { id: string; name: string; contextWindow?: number }[];
+  /** The selected model and its provider, or null when nothing is selected. */
+  selection?: { provider: string; model: string } | null;
+  /** Every configured provider with its models, for the grouped picker. */
+  providerGroups?: ProviderGroup[];
   providers: string[]; workspace: string; sessions: Session[];
   commands: { name: string; description: string }[];
 };

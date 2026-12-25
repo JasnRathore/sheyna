@@ -47,6 +47,8 @@ import {
 } from "./openai-compat.js";
 import {
   DEFAULT_SARVAM_MODEL,
+  activeKeyOf,
+  activeKeyValue,
   buildModelCatalog,
   effortForModel,
   enrichModel,
@@ -61,17 +63,23 @@ import {
 } from "./providers.js";
 import {
   DEFAULT_AUTO_SETTLE_DAYS,
+  addProviderKey,
   getConfigPaths,
+  isValidKeyId,
   isValidProfileName,
   loadConfig,
   loadHistory,
   loadSessionSettings,
   removeProvider,
+  removeProviderKey,
   resolveProvider,
-  saveActiveProvider,
+  saveDefaultModel,
   saveHistory,
   saveProvider,
   saveSessionSettings,
+  setActiveProviderKey,
+  touchProviderKey,
+  uniqueKeyId,
   uniqueProfileName,
   type ConfigPaths,
   type ResolvedProvider,
@@ -132,10 +140,17 @@ const pkg: { version: string } = (() => {
   }
 })();
 
-const DEFAULT_MAX_TURNS = 40;
+/**
+ * Default cap on model requests per user message. 0 means no cap: the turn is
+ * bounded by the context window and auto-compaction instead, and the model is
+ * asked to summarise on its last step only when --max-turns sets a budget.
+ */
+const DEFAULT_MAX_TURNS = 0;
 const DEFAULT_EXEC_TIMEOUT_MS = 180_000;
 /** Total attempts for one model request when a transient error hits (1 try + 2 retries). */
 const MAX_REQUEST_ATTEMPTS = 3;
+/** How many times one request may move to another saved key after a 401 or 429. */
+const MAX_KEY_ROTATIONS = 4;
 
 function assistantChatMessage(result: CompletionResult): ChatMessage {
   const toolCalls = result.toolCalls ?? [];
@@ -171,6 +186,7 @@ interface CliOptions {
   /** Provider profile name or preset (overrides the saved active provider). */
   provider?: string;
   model?: string;
+  /** Cap on model requests per user message; 0 means no cap. */
   maxTurns: number;
   timeout: number;
   yes: boolean;
@@ -211,6 +227,17 @@ function parsePositiveInt(flag: string): (value: string) => number {
     if (!Number.isSafeInteger(n) || n < 1) {
       throw new InvalidArgumentError(`${flag} must be a positive integer`);
     }
+    return n;
+  };
+}
+
+/** Like parsePositiveInt, but 0 is allowed and means "no limit". */
+function parseNonNegativeInt(flag: string): (value: string) => number {
+  return (value: string): number => {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) throw new InvalidArgumentError(`${flag} must be a non-negative integer`);
+    const n = Number(trimmed);
+    if (!Number.isSafeInteger(n) || n < 0) throw new InvalidArgumentError(`${flag} must be a non-negative integer`);
     return n;
   };
 }
@@ -322,7 +349,7 @@ async function configureProvider(
   ui: Ui,
   reader: PromptReader,
   paths: ConfigPaths,
-  opts: { name?: string; hint?: string; activate: boolean },
+  opts: { name?: string; hint?: string },
 ): Promise<ResolvedProvider | null> {
   const cfg = await loadConfig(paths);
   const existing = cfg?.providers ?? {};
@@ -437,11 +464,10 @@ async function configureProvider(
     name,
     kind,
     baseUrl,
-    ...(apiKey.length > 0 ? { apiKey } : {}),
+    ...(apiKey.length > 0 ? { keys: [{ id: "default", apiKey }], activeKeyId: "default" } : {}),
     model,
   };
   await saveProvider(paths, profile);
-  if (opts.activate) await saveActiveProvider(paths, name);
   ui.printInfo(
     `Saved provider ${name} (${kind === "sarvam" ? "Sarvam AI" : baseUrl}) with model ${model} to ${paths.file}.`,
     { force: true },
@@ -449,12 +475,17 @@ async function configureProvider(
   return { ...draft, model };
 }
 
-/** Ask for a fresh API key after the provider rejected the saved one. */
+/**
+ * Ask for a fresh API key after the provider rejected the saved one. The new
+ * key replaces `keyId` on the saved profile (adding it when it is new), and
+ * becomes the key that profile uses.
+ */
 async function rekeyProviderInteractive(
   ui: Ui,
   reader: PromptReader,
   paths: ConfigPaths,
   provider: ResolvedProvider,
+  keyId?: string,
 ): Promise<ResolvedProvider | null> {
   const label = provider.kind === "sarvam" ? "  New Sarvam API key > " : "  New API key > ";
   const answer = await reader.question(label, { mask: true, kind: "secret" });
@@ -479,7 +510,11 @@ async function rekeyProviderInteractive(
     try {
       const cfg = await loadConfig(paths);
       const existing = cfg?.providers?.[provider.savedName];
-      if (existing !== undefined) await saveProvider(paths, { ...existing, ...(apiKey.length > 0 ? { apiKey } : { apiKey: undefined }) });
+      if (existing !== undefined) {
+        const targetId = keyId ?? activeKeyOf(existing)?.id ?? "default";
+        if (apiKey.length > 0) await addProviderKey(paths, provider.savedName, { id: targetId, apiKey });
+        await setActiveProviderKey(paths, provider.savedName, targetId);
+      }
     } catch (err) {
       ui.printWarning("Could not save the new key: " + errorText(err));
     }
@@ -672,11 +707,14 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
   let saveChain: Promise<void> = Promise.resolve();
 
   try {
-    // ---- provider, client and model catalogue ------------------------------
+    // ---- providers, keys and the model catalogue ---------------------------
+    // There is no active provider. A provider is just an endpoint with one or
+    // more keys; the selection is a (provider, model) pair, per session, with
+    // the last used one saved as the default for new conversations.
+    const bridgeMode = opts.bridge === true;
     const stored = await loadConfig(paths);
     const startupEnv = opts.provider !== undefined && opts.provider.trim().length > 0 ? { ...process.env, SHEYNA_PROVIDER: opts.provider.trim() } : process.env;
     let provider: ResolvedProvider | null = resolveProvider(startupEnv, stored);
-    const bridgeMode = opts.bridge === true;
     if (provider === null && !bridgeMode) {
       if (reader === null && stdinIsTty) {
         reader = new LineReader({ output: process.stderr });
@@ -686,14 +724,68 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         ui.printError(noProviderMessage(paths.file));
         return 1;
       }
-      provider = await configureProvider(ui, reader, paths, { activate: true });
+      provider = await configureProvider(ui, reader, paths, {});
       if (provider === null) return 1;
     }
+    /** Provider profiles saved in config.json, sorted by name. */
+    const providerEntries = async (): Promise<ProviderProfile[]> => {
+      const cfg = await loadConfig(paths);
+      return Object.values(cfg?.providers ?? {}).sort((a, b) => a.name.localeCompare(b.name));
+    };
+    const resolvedFromProfile = (entry: ProviderProfile): ResolvedProvider => ({
+      name: entry.name,
+      savedName: entry.name,
+      kind: entry.kind,
+      baseUrl: entry.baseUrl,
+      apiKey: activeKeyValue(entry),
+      models: [...(entry.models ?? [])],
+      ...(entry.model !== undefined ? { model: entry.model } : {}),
+      ...(entry.maxTokens !== undefined ? { maxTokens: entry.maxTokens } : {}),
+      source: "config",
+    });
+    /**
+     * The client in use. It always reflects the current selection's provider and
+     * key, so picking a model on another provider just changes the selection.
+     */
     let client: ChatClient | null = provider !== null ? makeClient(provider) : null;
-    let activeProviderName: string | null = provider?.savedName ?? null;
+    /** Bumped when the user picks a model while a reply is in flight. */
+    let modelRevision = 0;
+    /** Catalogue of the selected provider's models (kept for the picker and context estimates). */
+    let modelCatalog: ModelInfo[] = [];
+    /** Model ids per provider, filled in by listModelsFor; also what the grouped picker shows. */
+    const providerCatalogs = new Map<string, { models: ModelInfo[]; error: unknown | null }>();
+    const requireClient = (): ChatClient => {
+      if (client === null) throw new Error("No model provider is configured. Add one in Settings or with /provider add.");
+      return client;
+    };
+    /**
+     * Switch the selected provider to its next saved key after an auth or rate-limit
+     * failure, making that key the profile's active one. Returns true when a
+     * different key is now in use.
+     */
+    const rotateKey = async (failedKey: string): Promise<boolean> => {
+      if (provider === null || provider.savedName === null) return false;
+      const entry = (await providerEntries()).find((p) => p.name === provider?.savedName);
+      if (entry === undefined) return false;
+      const keys = entry.keys ?? [];
+      if (keys.length < 2) return false;
+      const at = keys.findIndex((k) => k.apiKey === failedKey);
+      if (at < 0) return false;
+      for (let step = 1; step < keys.length; step++) {
+        const candidate = keys[(at + step) % keys.length]!;
+        if (candidate.apiKey === failedKey || candidate.apiKey.length === 0) continue;
+        const updated = await setActiveProviderKey(paths, entry.name, candidate.id);
+        if (updated === null) continue;
+        provider = resolvedFromProfile(updated);
+        client = makeClient(provider);
+        return true;
+      }
+      return false;
+    };
     let listed: { models: ModelInfo[]; error: unknown | null } = { models: [], error: null };
     if (provider !== null && client !== null) {
       listed = await listModelsFor(provider, client);
+      providerCatalogs.set(provider.name, listed);
       if (listed.error instanceof ApiError && listed.error.kind === "auth" && !bridgeMode && interactive && reader !== null) {
         if (!quietLimits) ui.printWarning("The API key for " + provider.name + " was rejected.");
         const updated = await rekeyProviderInteractive(ui, reader, paths, provider);
@@ -701,6 +793,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
           provider = updated;
           client = makeClient(provider);
           listed = await listModelsFor(provider, client);
+          providerCatalogs.set(provider.name, listed);
         }
       }
       if (listed.error instanceof ApiError && listed.error.kind === "auth" && !bridgeMode) {
@@ -713,7 +806,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         );
       }
     }
-    let modelCatalog: ModelInfo[] = listed.models;
+    modelCatalog = listed.models;
     const requestedModel = opts.model?.trim() ?? provider?.model?.trim() ?? "";
     let activeModel =
       requestedModel.length > 0
@@ -725,12 +818,6 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       ui.printError("No model selected. Pass --model <id> or set SHEYNA_MODEL.");
       return 1;
     }
-    const requireClient = (): ChatClient => {
-      if (client === null) throw new Error("No model provider is configured. Add one in Settings or with /provider add.");
-      return client;
-    };
-    /** Bumped when the user picks a model while a reply is in flight. */
-    let modelRevision = 0;
 
     if (temporaryReader && reader !== null) {
       reader.close();
@@ -889,6 +976,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       const complete = async (req: CompletionRequest): Promise<CompletionResult> => {
         const sig = req.signal;
         let sawDelta = false;
+        let keyRotations = 0;
         const userMsg: ChatMessage | null =
           req.toolResults === undefined ? { role: "user", content: userContent(req.prompt, req.images) } : null;
         if (req.toolResults !== undefined) {
@@ -910,7 +998,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
               messages: outgoing,
               model: activeModel,
               sessionId: subAffinityId,
-              tools: [EXEC_TOOL],
+              ...(req.noTools === true ? {} : { tools: [EXEC_TOOL] }),
               ...(maxTokens !== undefined ? { maxTokens } : {}),
               ...(effortValue !== undefined ? { reasoningEffort: effortValue } : {}),
               ...(sig ? { signal: sig } : {}),
@@ -935,6 +1023,18 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
             if (result.usage !== null) lastUsage = result.usage;
             return result;
           } catch (err) {
+            if (
+              !sawDelta &&
+              !sig?.aborted &&
+              err instanceof ApiError &&
+              (err.kind === "auth" || err.kind === "rate_limit") &&
+              keyRotations < MAX_KEY_ROTATIONS &&
+              (await rotateKey(provider?.apiKey ?? ""))
+            ) {
+              keyRotations += 1;
+              attempt -= 1;
+              continue;
+            }
             const delay = !sawDelta && !sig?.aborted ? retryDelayMs(err, attempt) : null;
             if (delay === null || attempt >= MAX_REQUEST_ATTEMPTS - 1) throw err;
             await abortableSleep(delay, sig);
@@ -1248,7 +1348,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       sessionLog({
         type: "state",
         model: activeModel,
-        provider: activeProviderName ?? provider?.name ?? "",
+        provider: provider?.name ?? "",
         pending: pendingExec,
         carryOver,
         ...(generationSeed !== null ? { generationSeed } : {}),
@@ -1449,6 +1549,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       const complete = async (req: CompletionRequest): Promise<CompletionResult> => {
         const signal = req.signal;
         let sawDelta = false;
+        let keyRotations = 0;
         const userMsg: ChatMessage | null =
           req.toolResults === undefined ? { role: "user", content: userContent(req.prompt, req.images) } : null;
         if (req.toolResults !== undefined) {
@@ -1472,7 +1573,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
               messages: outgoing,
               model: activeModel,
               sessionId: affinityId,
-              tools: [EXEC_TOOL],
+              ...(req.noTools === true ? {} : { tools: [EXEC_TOOL] }),
               ...(maxTokens !== undefined ? { maxTokens } : {}),
               ...(effortValue !== undefined ? { reasoningEffort: effortValue } : {}),
               ...(signal ? { signal } : {}),
@@ -1509,8 +1610,33 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
               totalCompletionTokens += result.usage.completionTokens;
             }
             await persistMessages();
+            // Remember when the key that served this reply was last used.
+            const servedBy = provider;
+            if (servedBy !== null && servedBy.savedName !== null) {
+              const savedName = servedBy.savedName;
+              void (async () => {
+                const entry = (await providerEntries()).find((p) => p.name === savedName);
+                const key = entry !== undefined ? activeKeyOf(entry) : undefined;
+                if (key !== undefined) await touchProviderKey(paths, savedName, key.id);
+              })().catch(() => {});
+            }
             return result;
           } catch (err) {
+            // A rejected key (401) or a spent rate limit moves to the next saved key
+            // for this provider, at no extra cost to the attempt budget.
+            if (
+              !sawDelta &&
+              !signal?.aborted &&
+              err instanceof ApiError &&
+              (err.kind === "auth" || err.kind === "rate_limit") &&
+              keyRotations < MAX_KEY_ROTATIONS &&
+              (await rotateKey(provider?.apiKey ?? ""))
+            ) {
+              keyRotations += 1;
+              attempt -= 1;
+              ui.printWarning("The API key for " + (provider?.name ?? "the provider") + " was rejected or rate limited; trying the next saved key.");
+              continue;
+            }
             const delay = !sawDelta && !signal?.aborted ? retryDelayMs(err, attempt) : null;
             if (delay === null || attempt >= MAX_REQUEST_ATTEMPTS - 1) throw err;
             const rateLimited = err instanceof ApiError && err.kind === "rate_limit";
@@ -1542,7 +1668,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
           prompt: promptForTurn,
           instructions: buildInstructions(),
           firstMessage,
-          maxTurns: opts.maxTurns,
+          ...(opts.maxTurns > 0 ? { maxTurns: opts.maxTurns } : {}),
           runExec,
           steer,
           pending: pendingExec,
@@ -1553,12 +1679,35 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
           signal: turnController.signal,
           ...(opts.stopAtExec === true ? { stopAtFirstExec: true } : {}),
           ...(preparedAttachments.images.length > 0 ? { images: preparedAttachments.images } : {}),
+          // Compact inside the turn when the context estimate nears the limit,
+          // instead of waiting for the next user message.
+          ...(compactAtPercent > 0
+            ? {
+                compact: async (): Promise<string | null> => {
+                  if (messages.length === 0) return null;
+                  const pct = contextPercent();
+                  if (pct < compactAtPercent) return null;
+                  ui.printInfo("The conversation is about " + pct + "% full; compacting it and continuing.", { force: true });
+                  const done = await compactConversation(true);
+                  if (!done) return null;
+                  // The summary goes into this turn's continuation prompt, not the
+                  // next user message, so it is not carried twice.
+                  const summary = carryOver;
+                  carryOver = null;
+                  return summary;
+                },
+              }
+            : {}),
         });
         shellNotes = shellNotes.slice(sentShellNotes);
         if (usedCarryOver) carryOver = null;
         toldMode = mode;
         toldEffort = effort;
         toldProject = project?.hash ?? "";
+        // Remember the model that was used last as the default for new conversations.
+        if (provider !== null && provider.savedName !== null && activeModel.length > 0) {
+          void saveDefaultModel(paths, { provider: provider.savedName, model: activeModel }).catch(() => {});
+        }
         const reply = currentReply.trim();
         if (reply.length > 0) {
           const asked = [text, ...steered].join("\n\n");
@@ -1608,75 +1757,97 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
     };
 
     // ---- providers (/provider) --------------------------------------------
-    const providerEntries = async (): Promise<ProviderProfile[]> => {
-      const cfg = await loadConfig(paths);
-      return Object.values(cfg?.providers ?? {}).sort((a, b) => a.name.localeCompare(b.name));
+    /** Fetch (and cache) the model list for one saved provider. */
+    const catalogFor = async (entry: ProviderProfile, refresh = false): Promise<{ models: ModelInfo[]; error: unknown | null }> => {
+      const cached = providerCatalogs.get(entry.name);
+      if (cached !== undefined && !refresh) return cached;
+      const resolved = resolvedFromProfile(entry);
+      const listedModels = await listModelsFor(resolved, makeClient(resolved));
+      providerCatalogs.set(entry.name, listedModels);
+      return listedModels;
     };
 
-    const resolvedFromProfile = (entry: ProviderProfile): ResolvedProvider => ({
-      name: entry.name,
-      savedName: entry.name,
-      kind: entry.kind,
-      baseUrl: entry.baseUrl,
-      apiKey: entry.apiKey ?? "",
-      models: [...(entry.models ?? [])],
-      ...(entry.model !== undefined ? { model: entry.model } : {}),
-      ...(entry.maxTokens !== undefined ? { maxTokens: entry.maxTokens } : {}),
-      source: "config",
-    });
+    /** True when `name` is the provider the current selection uses. */
+    const isSelectedProvider = (name: string): boolean => provider !== null && provider.name === name;
 
-    /** Make a saved profile active, updating the client, model catalogue and saved selection. */
-    const applyProviderProfile = async (entry: ProviderProfile, models: ModelInfo[], warnOnSaveFailure = true): Promise<void> => {
-      provider = resolvedFromProfile(entry);
-      client = makeClient(provider);
-      activeProviderName = entry.name;
-      modelCatalog = models;
-      if (!modelCatalog.some((m) => m.id === activeModel)) {
-        const fallback = entry.model ?? pickDefaultModel(entry.kind, modelCatalog);
-        if (fallback !== undefined) activeModel = fallback;
+    /**
+     * Select a model. When it belongs to another provider, the provider and its
+     * client switch too: that is the only way a provider is "chosen" now. The
+     * choice is remembered for the session and saved as the last used default.
+     */
+    const selectModel = async (nextProviderName: string, nextModel: string, opts2: { announce?: boolean } = {}): Promise<boolean> => {
+      // The environment/synthetic provider is selectable too, even though it has no saved profile.
+      const entry = (await providerEntries()).find((p) => p.name.toLowerCase() === nextProviderName.toLowerCase());
+      const envMatch = provider !== null && provider.savedName === null && provider.name.toLowerCase() === nextProviderName.toLowerCase() ? provider : null;
+      if (entry === undefined && envMatch === null) {
+        ui.printError('No saved provider named "' + nextProviderName + '". /provider lists them.');
+        return false;
+      }
+      const nextProvider = entry !== undefined ? resolvedFromProfile(entry) : envMatch!;
+      const nextClient = makeClient(nextProvider);
+      const listedModels = entry !== undefined ? await catalogFor(entry) : (providerCatalogs.get(nextProvider.name) ?? { models: modelCatalog, error: null });
+      if (listedModels.error instanceof ApiError && listedModels.error.kind === "auth" && !quietLimits) {
+        ui.printWarning(
+          "The API key for " + nextProvider.name + " was rejected (" + (describeApiError(listedModels.error).split("\n")[0] ?? "auth error") + ").",
+        );
+      }
+      const changedProvider = provider?.name !== nextProvider.name;
+      provider = nextProvider;
+      client = nextClient;
+      modelCatalog = listedModels.models;
+      if (nextModel.length > 0) activeModel = nextModel;
+      else if (!modelCatalog.some((m) => m.id === activeModel)) {
+        activeModel = nextProvider.model ?? pickDefaultModel(nextProvider.kind, modelCatalog) ?? (nextProvider.kind === "sarvam" ? DEFAULT_SARVAM_MODEL : "");
       }
       modelRevision += 1;
-      try {
-        await saveActiveProvider(paths, entry.name);
-      } catch {
-        if (warnOnSaveFailure) ui.printWarning("Could not save the selected provider for next time.");
+      if (nextProvider.savedName !== null) {
+        try {
+          await saveDefaultModel(paths, { provider: nextProvider.savedName, model: activeModel });
+        } catch {
+          ui.printWarning("Could not save the selected model for next time.");
+        }
       }
       ui.updateChrome({ model: activeModel, contextPercent: contextPercent(), provider: chromeProvider() });
       saveState();
       bridge?.publishCatalog();
-    };
-
-    /** Switch the active provider, reload its models and keep the current conversation. */
-    const switchProvider = async (target: string): Promise<boolean> => {
-      const entry = (await providerEntries()).find((p) => p.name.toLowerCase() === target.toLowerCase());
-      if (entry === undefined) {
-        ui.printError('No saved provider named "' + target + '". /provider lists them.');
-        return false;
-      }
-      if (entry.name === activeProviderName) {
-        ui.printInfo("Already using that provider.", { force: true });
-        return false;
-      }
-      const nextProvider = resolvedFromProfile(entry);
-      const nextClient = makeClient(nextProvider);
-      const listed = await listModelsFor(nextProvider, nextClient);
-      if (listed.error instanceof ApiError && listed.error.kind === "auth") {
-        ui.printError(describeApiError(listed.error).split("\n")[0] ?? "The API key was rejected.");
-        return false;
-      }
-      if (listed.error !== null) {
-        ui.printWarning(
-          "Could not list models from " + entry.baseUrl + " (" + (describeApiError(listed.error).split("\n")[0] ?? "unknown error") + ").",
-        );
-      }
-      await applyProviderProfile(entry, listed.models);
-      if (!quietLimits) {
+      if (opts2.announce !== false && !quietLimits) {
         ui.printInfo(
-          "Switched to provider " + entry.name + " (" + (entry.kind === "sarvam" ? "Sarvam AI" : entry.baseUrl) + ").",
+          "Model set to " + activeModel + " on " + nextProvider.name + (changedProvider ? " (" + (nextProvider.kind === "sarvam" ? "Sarvam AI" : nextProvider.baseUrl) + ")" : "") + ". It applies from your next message.",
           { force: true },
         );
       }
       return true;
+    };
+
+    /** Every provider's models, grouped, for the picker and /models. */
+    const groupedModels = async (refresh = false): Promise<Array<{ provider: string; kind: ProviderKind; baseUrl: string; models: ModelInfo[]; error: unknown | null; selected: boolean }>> => {
+      const entries = await providerEntries();
+      const out: Array<{ provider: string; kind: ProviderKind; baseUrl: string; models: ModelInfo[]; error: unknown | null; selected: boolean }> = [];
+      for (const entry of entries) {
+        const catalog = await catalogFor(entry, refresh);
+        out.push({
+          provider: entry.name,
+          kind: entry.kind,
+          baseUrl: entry.baseUrl,
+          models: catalog.models,
+          error: catalog.error,
+          selected: isSelectedProvider(entry.name),
+        });
+      }
+      // The environment/synthetic provider (env vars or an unsaved setup) is not a saved profile but is selectable too.
+      if (provider !== null && provider.savedName === null) {
+        const catalog = providerCatalogs.get(provider.name) ?? { models: modelCatalog, error: null };
+        out.unshift({ provider: provider.name, kind: provider.kind, baseUrl: provider.baseUrl, models: catalog.models, error: catalog.error, selected: true });
+      }
+      return out;
+    };
+
+    /** Parse "provider/model" or a bare model id; returns the provider when one was given. */
+    const parseModelRef = (raw: string): { provider?: string; model: string } => {
+      const trimmed = raw.trim();
+      const slash = trimmed.indexOf("/");
+      if (slash > 0) return { provider: trimmed.slice(0, slash), model: trimmed.slice(slash + 1) };
+      return { model: trimmed };
     };
 
     const handleProviderCommand = async (arg: string): Promise<void> => {
@@ -1684,26 +1855,32 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       const sub = (parts[0] ?? "").toLowerCase();
       const nameArg = parts[1] ?? "";
       if (sub === "" || sub === "list") {
-        ui.printInfo(
-          "Current: " +
-            (activeProviderName ?? provider?.name ?? "none") +
-            (provider !== null ? " · " + (provider.kind === "sarvam" ? "Sarvam AI" : provider.baseUrl) : ""),
-          { force: true },
-        );
         const entries = await providerEntries();
         if (entries.length === 0) ui.printInfo("No saved providers. Add one with /provider add <name>.", { force: true });
         for (const p of entries) {
-          const cur = p.name === activeProviderName ? "  (current)" : "";
+          const cur = isSelectedProvider(p.name) ? "  (in use)" : "";
+          const keys = p.keys ?? [];
+          const active = activeKeyOf(p);
           const keyState =
-            p.apiKey !== undefined && p.apiKey.length > 0 ? "key saved" : presetFor(p.kind).keyOptional ? "no key" : "no key saved";
+            keys.length > 1
+              ? keys.length + " keys, using " + (active?.id ?? "default")
+              : activeKeyValue(p).length > 0
+                ? "1 key"
+                : presetFor(p.kind).keyOptional
+                  ? "no key"
+                  : "no key saved";
           ui.printInfo("  " + p.name + "  " + (p.kind === "sarvam" ? "sarvam" : p.baseUrl) + "  (" + keyState + ")" + cur, { force: true });
         }
-        ui.printInfo("/provider use <name> · add <name> [sarvam|openai|<base-url>] · set-key <name> · remove <name>", { force: true });
+        ui.printInfo("/provider add <name> [sarvam|openai|<base-url>] · keys <name> · key add <name> [id] · key use <name> <id> · key remove <name> <id> · set-key <name> · remove <name>", { force: true });
         return;
       }
       if (sub === "use" || sub === "switch") {
-        if (nameArg === "") ui.printError("Usage: /provider use <name>");
-        else await switchProvider(nameArg);
+        // Kept for compatibility: selecting a provider just selects its default model.
+        if (nameArg === "") {
+          ui.printError("Usage: /provider use <name>");
+          return;
+        }
+        await selectModel(nameArg, "");
         return;
       }
       if (sub === "add") {
@@ -1716,7 +1893,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
           name !== undefined ? (await providerEntries()).find((p) => p.name.toLowerCase() === name.toLowerCase()) : undefined;
         if (existing !== undefined) {
           ui.printError(
-            'Provider "' + existing.name + '" already exists. Use /provider set-key ' + existing.name + " to change its key, or remove it first.",
+            'Provider "' + existing.name + '" already exists. Use /provider key add ' + existing.name + " to add another key, or /provider set-key " + existing.name + " to replace its key.",
           );
           return;
         }
@@ -1724,16 +1901,164 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         const added = await configureProvider(ui, reader, paths, {
           ...(name !== undefined ? { name } : {}),
           ...(hint !== undefined ? { hint } : {}),
-          activate: false,
         });
         if (added === null) return;
-        await switchProvider(added.name);
+        const entry = (await providerEntries()).find((p) => p.name === added.name);
+        if (entry !== undefined) await catalogFor(entry, true);
+        // A provider added when nothing was configured becomes the selection; otherwise the
+        // current model keeps being used (there is no "active provider" to switch to).
+        if (provider === null) await selectModel(added.name, added.model ?? "", { announce: false });
+        else {
+          ui.printInfo('Added provider "' + added.name + '". Pick one of its models with /model ' + added.name + "/<id>.", { force: true });
+          bridge?.publishCatalog();
+        }
         return;
       }
-      if (sub === "set-key" || sub === "key") {
-        const name = nameArg.length > 0 ? nameArg : (activeProviderName ?? (provider?.savedName ?? ""));
+      if (sub === "keys") {
+        if (nameArg === "") {
+          ui.printError("Usage: /provider keys <name>");
+          return;
+        }
+        const entry = (await providerEntries()).find((p) => p.name.toLowerCase() === nameArg.toLowerCase());
+        if (entry === undefined) {
+          ui.printError('No saved provider named "' + nameArg + '".');
+          return;
+        }
+        const active = activeKeyOf(entry);
+        const keys = entry.keys ?? [];
+        if (keys.length === 0) {
+          ui.printInfo(entry.name + " has no saved keys" + (presetFor(entry.kind).keyOptional ? " (the endpoint runs without one)." : "."), { force: true });
+          return;
+        }
+        ui.printInfo(entry.name + " keys:", { force: true });
+        for (const k of keys) {
+          const mark = k.id === (active?.id ?? "default") ? "  (in use)" : "";
+          const label = k.label !== undefined && k.label.length > 0 ? "  " + k.label : "";
+          const tail = k.apiKey.length > 4 ? "…" + k.apiKey.slice(-4) : "(empty)";
+          ui.printInfo("  " + k.id + label + "  " + tail + mark, { force: true });
+        }
+        ui.printInfo("/provider key add " + entry.name + " [id] · key use " + entry.name + " <id> · key remove " + entry.name + " <id>", { force: true });
+        return;
+      }
+      if (sub === "key") {
+        const action = nameArg.toLowerCase();
+        const target = parts[2] ?? "";
+        const rest = parts[3] ?? "";
+        if (action === "add") {
+          if (target === "") {
+            ui.printError("Usage: /provider key add <name> [id]");
+            return;
+          }
+          const entry = (await providerEntries()).find((p) => p.name.toLowerCase() === target.toLowerCase());
+          if (entry === undefined) {
+            ui.printError('No saved provider named "' + target + '".');
+            return;
+          }
+          if (reader === null) {
+            ui.printError("/provider key add needs an interactive session.");
+            return;
+          }
+          const keyId = rest.length > 0 ? rest : uniqueKeyId(entry, "key");
+          if (!isValidKeyId(keyId)) {
+            ui.printError('Key ids use letters, digits, ".", "_" or "-" (max 32 characters).');
+            return;
+          }
+          const label = await reader.question("  Key label (optional, for example work) > ", { kind: "main" });
+          if (label === null) {
+            ui.printInfo("Cancelled.", { force: true });
+            return;
+          }
+          const answer = await reader.question(
+            entry.kind === "sarvam" ? "  New Sarvam API key > " : "  New API key (leave empty for local servers) > ",
+            { mask: true, kind: "secret" },
+          );
+          if (answer === null) {
+            ui.printInfo("Cancelled.", { force: true });
+            return;
+          }
+          const apiKey = answer.trim();
+          if (entry.kind === "sarvam" && apiKey.length === 0) {
+            ui.printError("No API key entered.");
+            return;
+          }
+          const probe = makeClient({ ...resolvedFromProfile(entry), apiKey });
+          try {
+            await probe.listModels(AbortSignal.timeout(15_000));
+          } catch (err) {
+            if (err instanceof ApiError && err.kind === "auth") {
+              ui.printError(describeApiError(err).split("\n")[0] ?? "The API key was rejected.");
+              return;
+            }
+          }
+          const updated = await addProviderKey(paths, entry.name, { id: keyId, apiKey, ...(label.trim().length > 0 ? { label: label.trim() } : {}) });
+          if (updated === null) {
+            ui.printError("Could not save the key.");
+            return;
+          }
+          if (isSelectedProvider(entry.name)) {
+            provider = resolvedFromProfile(updated);
+            client = makeClient(provider);
+          }
+          bridge?.publishCatalog();
+          ui.printInfo("Added key " + keyId + " to " + entry.name + ".", { force: true });
+          return;
+        }
+        if (action === "use") {
+          if (target === "" || rest === "") {
+            ui.printError("Usage: /provider key use <name> <id>");
+            return;
+          }
+          const entry = (await providerEntries()).find((p) => p.name.toLowerCase() === target.toLowerCase());
+          if (entry === undefined) {
+            ui.printError('No saved provider named "' + target + '".');
+            return;
+          }
+          const updated = await setActiveProviderKey(paths, entry.name, rest);
+          if (updated === null) {
+            ui.printError('No key "' + rest + '" on ' + entry.name + ". /provider keys " + entry.name + " lists them.");
+            return;
+          }
+          if (isSelectedProvider(entry.name)) {
+            provider = resolvedFromProfile(updated);
+            client = makeClient(provider);
+            const catalog = await listModelsFor(provider, client);
+            modelCatalog = catalog.models;
+            providerCatalogs.set(entry.name, catalog);
+          }
+          bridge?.publishCatalog();
+          ui.printInfo(entry.name + " now uses key " + rest + ".", { force: true });
+          return;
+        }
+        if (action === "remove" || action === "rm") {
+          if (target === "" || rest === "") {
+            ui.printError("Usage: /provider key remove <name> <id>");
+            return;
+          }
+          const entry = (await providerEntries()).find((p) => p.name.toLowerCase() === target.toLowerCase());
+          if (entry === undefined) {
+            ui.printError('No saved provider named "' + target + '".');
+            return;
+          }
+          const updated = await removeProviderKey(paths, entry.name, rest);
+          if (updated === null) {
+            ui.printError('Could not remove key "' + rest + '" from ' + entry.name + " (it must exist and be the last one cannot be removed).");
+            return;
+          }
+          if (isSelectedProvider(entry.name)) {
+            provider = resolvedFromProfile(updated);
+            client = makeClient(provider);
+          }
+          bridge?.publishCatalog();
+          ui.printInfo("Removed key " + rest + " from " + entry.name + ".", { force: true });
+          return;
+        }
+        ui.printError("Usage: /provider key add <name> [id] · key use <name> <id> · key remove <name> <id>");
+        return;
+      }
+      if (sub === "set-key") {
+        const name = nameArg.length > 0 ? nameArg : (provider?.savedName ?? "");
         if (name === "") {
-          ui.printError("Usage: /provider set-key <name>");
+          ui.printError("Usage: /provider set-key <name> [id]");
           return;
         }
         const entry = (await providerEntries()).find((p) => p.name.toLowerCase() === name.toLowerCase());
@@ -1745,19 +2070,21 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
           ui.printError("/provider set-key needs an interactive session.");
           return;
         }
+        const keyIdArg = parts[2] ?? "";
+        const targetKeyId = keyIdArg.length > 0 ? keyIdArg : (activeKeyOf(entry)?.id ?? "default");
         const updated = await rekeyProviderInteractive(ui, reader, paths, {
           name: entry.name,
           savedName: entry.name,
           kind: entry.kind,
           baseUrl: entry.baseUrl,
-          apiKey: entry.apiKey ?? "",
+          apiKey: activeKeyValue(entry),
           models: [...(entry.models ?? [])],
           ...(entry.model !== undefined ? { model: entry.model } : {}),
           ...(entry.maxTokens !== undefined ? { maxTokens: entry.maxTokens } : {}),
           source: "config",
-        });
+        }, targetKeyId);
         if (updated === null) return;
-        if (provider?.name === entry.name) {
+        if (isSelectedProvider(entry.name)) {
           provider = updated;
           client = makeClient(updated);
         }
@@ -1771,12 +2098,15 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
           return;
         }
         const removed = await removeProvider(paths, nameArg);
-        if (removed && activeProviderName === nameArg) {
-          activeProviderName = null;
-          try {
-            await saveActiveProvider(paths, null);
-          } catch {
-            /* best effort */
+        if (removed && isSelectedProvider(nameArg)) {
+          // The selection now points at nothing: keep working with whatever is left.
+          const remaining = await providerEntries();
+          if (remaining.length > 0) await selectModel(remaining[0]!.name, "");
+          else {
+            provider = null;
+            client = null;
+            modelCatalog = [];
+            activeModel = "";
           }
         }
         if (removed) {
@@ -1787,7 +2117,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         }
         return;
       }
-      ui.printError("Usage: /provider [list] · use <name> · add <name> [sarvam|openai|<base-url>] · set-key <name> · remove <name>");
+      ui.printError("Usage: /provider [list] · add <name> [sarvam|openai|<base-url>] · keys <name> · key add|use|remove ... · set-key <name> · remove <name>");
     };
 
     const contextWindowOf = (): number => modelInfoOf(modelCatalog, activeModel)?.contextWindow ?? 200_000;
@@ -1855,7 +2185,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       saveState();
       await persistMessages();
       ui.printInfo(
-        "Compacted the conversation (it was about " + before + "% full). Your next message starts a new conversation with the summary.",
+        "Compacted the conversation (it was about " + before + "% full). The work continues from the summary.",
         { force: true },
       );
       ui.updateChrome({ contextPercent: contextPercent() });
@@ -2157,56 +2487,80 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       );
     };
 
-    const handleModelsCommand = (arg: string): void => {
-      const available = modelCatalog;
+    /** Every model in the grouped picker, in display order, with its provider. */
+    const allModelEntries = async (refresh = false): Promise<Array<{ provider: string; kind: ProviderKind; model: ModelInfo }>> => {
+      const groups = await groupedModels(refresh);
+      const out: Array<{ provider: string; kind: ProviderKind; model: ModelInfo }> = [];
+      for (const group of groups) for (const model of group.models) out.push({ provider: group.provider, kind: group.kind, model });
+      return out;
+    };
+
+    const handleModelsCommand = async (arg: string): Promise<void> => {
       const wanted = arg.trim();
       if (wanted.length === 0) {
-        if (available.length === 0) {
-          ui.printInfo(
-            "Current model: " + activeModel + ". The provider did not list models; /models <id> sets one.",
-            { force: true },
-          );
+        const groups = await groupedModels();
+        if (groups.length === 0) {
+          ui.printInfo("No providers are configured. Add one with /provider add <name>.", { force: true });
           return;
         }
-        ui.printInfo("Models available (current: " + activeModel + "). /models <number or id> switches:", { force: true });
-        available.forEach((m, i) => {
-          const ctx = m.contextWindow !== undefined ? "  " + Math.round(m.contextWindow / 1000) + "k context" : "";
-          const cur = m.id === activeModel ? "  (current)" : "";
-          ui.printInfo(String(i + 1).padStart(2) + ". " + m.id + "  " + m.name + ctx + cur, { force: true });
-        });
+        ui.printInfo("Models (current: " + activeModel + (provider !== null ? " on " + provider.name : "") + "). /models <provider>/<id> or /models <id> switches:", { force: true });
+        let n = 1;
+        for (const group of groups) {
+          ui.printInfo((group.selected ? "▾ " : "▸ ") + group.provider + "  " + (group.kind === "sarvam" ? "sarvam" : group.baseUrl), { force: true });
+          if (group.models.length === 0) {
+            const why = group.error !== null ? describeApiError(group.error).split("\n")[0] ?? "unknown error" : "the endpoint listed no models";
+            ui.printInfo("    (none: " + why + ")", { force: true });
+            continue;
+          }
+          for (const m of group.models) {
+            const ctx = m.contextWindow !== undefined ? "  " + Math.round(m.contextWindow / 1000) + "k context" : "";
+            const cur = group.selected && m.id === activeModel ? "  (current)" : "";
+            ui.printInfo(String(n).padStart(3) + ". " + m.id + "  " + m.name + ctx + cur, { force: true });
+            n += 1;
+          }
+        }
         return;
       }
+      const entries = await allModelEntries();
+      const ref = parseModelRef(wanted);
       const lower = wanted.toLowerCase();
-      let match: (typeof available)[number] | undefined;
+      let match: (typeof entries)[number] | undefined;
       if (/^\d{1,2}$/.test(wanted)) {
-        match = available[Number(wanted) - 1];
+        match = entries[Number(wanted) - 1];
+      } else if (ref.provider !== undefined) {
+        match = entries.find((e) => e.provider.toLowerCase() === ref.provider!.toLowerCase() && e.model.id.toLowerCase() === ref.model.toLowerCase());
+        if (match === undefined) {
+          const providerMatch = (await providerEntries()).find((p) => p.name.toLowerCase() === ref.provider!.toLowerCase());
+          if (providerMatch !== undefined && ref.model.length > 0) {
+            // Not listed yet: let the provider accept a custom model id.
+            const selected = await selectModel(providerMatch.name, ref.model);
+            if (selected) return;
+            return;
+          }
+        }
       } else {
         match =
-          available.find((m) => m.id === wanted) ??
-          available.find((m) => m.id.toLowerCase() === lower) ??
-          available.find((m) => m.name.toLowerCase() === lower);
+          entries.find((e) => e.provider === provider?.name && e.model.id === wanted) ??
+          entries.find((e) => e.model.id.toLowerCase() === lower) ??
+          entries.find((e) => e.model.name.toLowerCase() === lower);
         if (match === undefined) {
-          const partial = available.filter((m) => m.id.toLowerCase().includes(lower) || m.name.toLowerCase().includes(lower));
+          const partial = entries.filter((e) => e.model.id.toLowerCase().includes(lower) || e.model.name.toLowerCase().includes(lower));
           if (partial.length === 1) match = partial[0];
         }
       }
       if (match === undefined) {
-        if (available.length === 0 && !/^\d{1,2}$/.test(wanted)) {
-          activeModel = wanted;
-          modelRevision += 1;
-          ui.updateChrome({ model: activeModel, contextPercent: contextPercent() });
-          bridge?.publishCatalog();
-          ui.printInfo("Model set to " + activeModel + ".", { force: true });
+        if (entries.length === 0 && !/^\d{1,2}$/.test(wanted)) {
+          if (provider === null) {
+            ui.printError("No model provider is configured. Add one with /provider add <name>.");
+            return;
+          }
+          await selectModel(provider.name, wanted);
           return;
         }
         ui.printWarning('No model matches "' + wanted + '". /models lists the available ones.');
         return;
       }
-      activeModel = match.id;
-      modelRevision += 1;
-      ui.updateChrome({ model: activeModel, contextPercent: contextPercent() });
-      bridge?.publishCatalog();
-      ui.printInfo("Model set to " + activeModel + ". It applies from your next message.", { force: true });
+      await selectModel(match.provider, match.model.id);
     };
 
     const handleModeCommand = (arg: string, announce = true): void => {
@@ -2284,41 +2638,57 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
       ui.printInfo("effort: " + previous + " -> " + next, { force: true });
     };
 
-    const handleModelCommand = (arg: string): void => {
+    const handleModelCommand = async (arg: string): Promise<void> => {
       const wanted = arg.trim();
-      const available = modelCatalog;
       if (wanted.length === 0) {
-        ui.printInfo(`Current model: ${activeModel}`, { force: true });
-        if (available.length === 0) {
-          ui.printInfo("The provider did not list models; use /model <id> to set one.", { force: true });
-        } else {
-          const listed = available.map((m) => `${m.id}${m.id === activeModel ? " (current)" : ""}`).join(", ");
-          ui.printInfo(`Available models: ${listed}`, { force: true });
+        ui.printInfo(`Current model: ${activeModel}` + (provider !== null ? ` on ${provider.name}` : ""), { force: true });
+        const groups = await groupedModels();
+        if (groups.length === 0) {
+          ui.printInfo("No providers are configured; use /provider add <name> to add one.", { force: true });
+          return;
         }
+        for (const group of groups) {
+          const names = group.models.map((m) => m.id + (group.selected && m.id === activeModel ? " (current)" : "")).join(", ");
+          ui.printInfo("  " + group.provider + ": " + (names.length > 0 ? names : "(no models listed)"), { force: true });
+        }
+        ui.printInfo("Use /model <provider>/<id> or /model <id> to switch.", { force: true });
         return;
       }
+      const ref = parseModelRef(wanted);
+      if (ref.provider !== undefined) {
+        await selectModel(ref.provider, ref.model);
+        return;
+      }
+      // Bare id: prefer the selected provider, then any provider that lists it.
+      const entries = await allModelEntries();
+      const lower = wanted.toLowerCase();
       const match =
-        available.find((m) => m.id === wanted) ??
-        available.find((m) => m.id.toLowerCase() === wanted.toLowerCase());
-      if (available.length > 0 && match === undefined) {
-        ui.printWarning(`Unknown model "${wanted}". Available: ${available.map((m) => m.id).join(", ")}`);
+        entries.find((e) => e.provider === provider?.name && e.model.id.toLowerCase() === lower) ??
+        entries.find((e) => e.model.id.toLowerCase() === lower);
+      if (match !== undefined) {
+        await selectModel(match.provider, match.model.id);
         return;
       }
-      activeModel = match !== undefined ? match.id : wanted;
-      modelRevision += 1;
-      ui.updateChrome({ model: activeModel, contextPercent: contextPercent() });
-      bridge?.publishCatalog();
-      ui.printInfo(`Model set to ${activeModel}.`, { force: true });
+      if (provider === null) {
+        ui.printError("No model provider is configured. Add one with /provider add <name>.");
+        return;
+      }
+      // A custom model id on the current provider is allowed, as before.
+      await selectModel(provider.name, wanted);
     };
 
     /** Arrow-key list for /model and /models. False when there is nothing to show one with. */
     const pickModel = async (): Promise<boolean> => {
-      const models = modelCatalog;
-      if (reader === null || !reader.canPick || models.length === 0) return false;
-      const current = models.findIndex((m) => m.id === activeModel);
-      const choice = await reader.pick("Model", models.map((m, i) => m.id + "  " + m.name + (i === current ? "  (current)" : "")), current);
-      const chosen = choice === null ? undefined : models[choice];
-      if (chosen !== undefined && chosen.id !== activeModel) handleModelCommand(chosen.id);
+      if (reader === null || !reader.canPick) return false;
+      const entries = await allModelEntries();
+      if (entries.length === 0) return false;
+      const current = entries.findIndex((e) => e.provider === provider?.name && e.model.id === activeModel);
+      const labels = entries.map((e, i) => e.provider + " / " + e.model.id + "  " + e.model.name + (i === current ? "  (current)" : ""));
+      const choice = await reader.pick("Model", labels, current);
+      const chosen = choice === null ? undefined : entries[choice];
+      if (chosen !== undefined && (chosen.provider !== provider?.name || chosen.model.id !== activeModel)) {
+        await selectModel(chosen.provider, chosen.model.id);
+      }
       return true;
     };
 
@@ -2370,30 +2740,54 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
 
     /** What the desktop app lists and queries; `changes` and `setMode` also work while a task runs. */
     const bridgeHost: BridgeHost = {
-      catalog: async () => ({
-        model: activeModel,
-        mode,
-        effort,
-        thinking,
-        sessionId: writer?.id ?? null,
-        saved: sessionOnDisk,
-        provider: activeProviderName ?? provider?.name ?? "",
-        providerKind: provider?.kind ?? "openai-compatible",
-        baseUrl: provider?.baseUrl ?? "",
-        models: modelCatalog.map((m) => ({
-          id: m.id,
-          name: m.name,
-          ...(m.contextWindow !== undefined ? { contextWindow: m.contextWindow } : {}),
-        })),
-        // Names only: saved API keys never leave this process.
-        providers: (await providerEntries()).map((entry) => entry.name),
-        workspace: workspaceRoot,
-        sessions: await listSessions(60, true),
-        commands: [
-          ...BUILTIN_COMMAND_NAMES.map((name) => ({ name, description: "" })),
-          ...[...customCommands.values()].map((c) => ({ name: c.name, description: c.description })),
-        ],
-      }),
+      catalog: async () => {
+        const groups = await groupedModels();
+        return {
+          model: activeModel,
+          mode,
+          effort,
+          thinking,
+          sessionId: writer?.id ?? null,
+          saved: sessionOnDisk,
+          // Kept for older clients; the picker now uses `providerGroups`.
+          provider: provider?.name ?? "",
+          providerKind: provider?.kind ?? "openai-compatible",
+          baseUrl: provider?.baseUrl ?? "",
+          models: modelCatalog.map((m) => ({
+            id: m.id,
+            name: m.name,
+            ...(m.contextWindow !== undefined ? { contextWindow: m.contextWindow } : {}),
+          })),
+          selection: provider !== null ? { provider: provider.name, model: activeModel } : null,
+          providerGroups: groups.map((group) => ({
+            provider: group.provider,
+            kind: group.kind,
+            baseUrl: group.baseUrl,
+            selected: group.selected,
+            models: group.models.map((m) => ({
+              id: m.id,
+              name: m.name,
+              ...(m.contextWindow !== undefined ? { contextWindow: m.contextWindow } : {}),
+            })),
+            ...(group.error !== null ? { error: describeApiError(group.error).split("\n")[0] ?? "Could not list models" } : {}),
+          })),
+          // Names only: saved API keys never leave this process.
+          providers: (await providerEntries()).map((entry) => entry.name),
+          workspace: workspaceRoot,
+          sessions: await listSessions(60, true),
+          commands: [
+            ...BUILTIN_COMMAND_NAMES.map((name) => ({ name, description: "" })),
+            ...[...customCommands.values()].map((c) => ({ name: c.name, description: c.description })),
+          ],
+        };
+      },
+      useModel: async (params) => {
+        const providerName = String(params.provider ?? "").trim();
+        const model = String(params.model ?? "").trim();
+        if (providerName.length === 0) throw new Error("Missing provider.");
+        await selectModel(providerName, model);
+        return { selection: provider !== null ? { provider: provider.name, model: activeModel } : null };
+      },
       setMode: (params) => handleModeCommand(String(params.mode ?? ""), false),
       // An image pasted into the client. Written synchronously, so it is queued before the message that follows it is read.
       pasteImage: (params) => {
@@ -2539,19 +2933,27 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         }
         const model = existing?.model ?? pickDefaultModel(kind, listed.models);
         if (model === undefined) throw new Error("The provider listed no models; add a model id to the profile.");
+        const existingKeys = existing?.keys ?? [];
+        const keys = apiKey.length > 0
+          ? existingKeys.some((k) => k.id === (existing?.activeKeyId ?? "default"))
+            ? existingKeys.map((k) => (k.id === (existing?.activeKeyId ?? "default") ? { ...k, apiKey } : k))
+            : [...existingKeys, { id: existingKeys.length === 0 ? "default" : uniqueKeyId(existing, "key"), apiKey }]
+          : existingKeys;
         const profile: ProviderProfile = {
           name,
           kind,
           baseUrl,
-          ...(apiKey.length > 0 ? { apiKey } : {}),
+          ...(keys.length > 0 ? { keys } : {}),
+          ...(existing?.activeKeyId !== undefined ? { activeKeyId: existing.activeKeyId } : keys.length > 0 ? { activeKeyId: keys[0]!.id } : {}),
           ...(existing?.models !== undefined ? { models: existing.models } : {}),
           ...(existing?.maxTokens !== undefined ? { maxTokens: existing.maxTokens } : {}),
           model,
         };
         await saveProvider(paths, profile);
-        const shouldActivate = provider === null || existing === undefined || activeProviderName === profile.name || provider.savedName === profile.name;
-        if (shouldActivate) {
-          await applyProviderProfile(profile, listed.models);
+        // Saving a profile never changes the selection. It only refreshes the picker.
+        providerCatalogs.set(profile.name, { models: listed.models, error: null });
+        if (provider === null || provider.savedName === profile.name) {
+          await selectModel(profile.name, activeModel, { announce: false });
         } else {
           bridge?.publishCatalog();
         }
@@ -2564,17 +2966,11 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
           throw new Error('Provider names use letters, digits, ".", "_" or "-" (max 32 characters, and not "default").');
         }
         const removed = await removeProvider(paths, name);
-        if (removed && (activeProviderName === name || provider?.savedName === name)) {
-          activeProviderName = null;
+        if (removed && provider?.name === name) {
           provider = null;
           client = null;
           modelCatalog = [];
           activeModel = "";
-          try {
-            await saveActiveProvider(paths, null);
-          } catch {
-            /* best effort */
-          }
           ui.updateChrome({ model: activeModel, contextPercent: contextPercent(), provider: chromeProvider() });
         }
         bridge?.publishCatalog();
@@ -2592,13 +2988,14 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         if (provider === null && result.providers.length > 0) {
           const cfg = await loadConfig(paths);
           const entries = Object.values(cfg?.providers ?? {});
-          const wanted = cfg?.activeProvider ?? result.providers[0];
+          const wanted = cfg?.defaultModel?.provider ?? result.providers[0];
           const entry = entries.find((p) => p.name === wanted) ?? entries[0];
           if (entry !== undefined) {
             const nextProvider = resolvedFromProfile(entry);
             const nextClient = makeClient(nextProvider);
             const listedModels = await listModelsFor(nextProvider, nextClient);
-            await applyProviderProfile(entry, listedModels.models, false);
+            providerCatalogs.set(entry.name, listedModels);
+            await selectModel(entry.name, cfg?.defaultModel?.model ?? "", { announce: false });
           }
         } else {
           bridge?.publishCatalog();
@@ -2613,7 +3010,65 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
         for (const entry of targets) results.push(await checkProviderStatus(entry.name, entry));
         return { results };
       },
-      // Read a saved session's transcript without attaching to it (for viewing only).
+      /** Add or replace one key on a provider and verify it against /models. */
+      addProviderKey: async (params) => {
+        await saveChain;
+        const name = String(params.name ?? "").trim();
+        const apiKey = String(params.apiKey ?? "").trim();
+        const entry = (await providerEntries()).find((p) => p.name.toLowerCase() === name.toLowerCase());
+        if (entry === undefined) throw new Error('No saved provider named "' + name + '".');
+        if (entry.kind === "sarvam" && apiKey.length === 0) throw new Error("Sarvam needs an API key.");
+        const requestedId = typeof params.id === "string" && params.id.trim().length > 0 ? params.id.trim() : undefined;
+        const id = requestedId ?? uniqueKeyId(entry, "key");
+        if (!isValidKeyId(id)) throw new Error('Key ids use letters, digits, ".", "_" or "-" (max 32 characters).');
+        const label = typeof params.label === "string" && params.label.trim().length > 0 ? params.label.trim() : undefined;
+        const probe = makeClient({ ...resolvedFromProfile(entry), apiKey });
+        try {
+          await probe.listModels(AbortSignal.timeout(15_000));
+        } catch (err) {
+          if (err instanceof ApiError && err.kind === "auth") {
+            throw new Error(describeApiError(err).split("\n")[0] ?? "The API key was rejected.");
+          }
+        }
+        const updated = await addProviderKey(paths, entry.name, { id, apiKey, ...(label !== undefined ? { label } : {}) });
+        if (updated === null) throw new Error("Could not save the key.");
+        if (isSelectedProvider(entry.name)) {
+          provider = resolvedFromProfile(updated);
+          client = makeClient(provider);
+        }
+        bridge?.publishCatalog();
+        return { provider: updated };
+      },
+      setActiveProviderKey: async (params) => {
+        await saveChain;
+        const name = String(params.name ?? "").trim();
+        const keyId = String(params.id ?? "").trim();
+        const updated = await setActiveProviderKey(paths, name, keyId);
+        if (updated === null) throw new Error('No key "' + keyId + '" on ' + name + ".");
+        if (isSelectedProvider(name)) {
+          provider = resolvedFromProfile(updated);
+          client = makeClient(provider);
+          const catalog = await listModelsFor(provider, client);
+          modelCatalog = catalog.models;
+          providerCatalogs.set(name, catalog);
+        }
+        bridge?.publishCatalog();
+        return { provider: updated };
+      },
+      removeProviderKey: async (params) => {
+        await saveChain;
+        const name = String(params.name ?? "").trim();
+        const keyId = String(params.id ?? "").trim();
+        const updated = await removeProviderKey(paths, name, keyId);
+        if (updated === null) throw new Error('Could not remove key "' + keyId + '" from ' + name + ".");
+        if (isSelectedProvider(name)) {
+          provider = resolvedFromProfile(updated);
+          client = makeClient(provider);
+        }
+        bridge?.publishCatalog();
+        return { provider: updated };
+      },
+      // Read a saved session's transcript without attaching it (for viewing only).
       transcript: async (params) => {
         if (sessions === null) throw new Error("Sessions are turned off.");
         const id = String(params.id ?? "").trim();
@@ -2681,10 +3136,10 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
           );
           break;
         case "model":
-          handleModelCommand(arg);
+          await handleModelCommand(arg);
           break;
         case "models":
-          handleModelsCommand(arg);
+          await handleModelsCommand(arg);
           break;
         case "mode":
           handleModeCommand(arg);
@@ -2938,7 +3393,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
                 break;
               case "model":
                 if (arg.length === 0 && (await pickModel())) break;
-                handleModelCommand(arg);
+                await handleModelCommand(arg);
                 break;
               case "diff":
                 await showWorkspaceDiff(ui, workspaceRoot);
@@ -3003,7 +3458,7 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
                 break;
               case "models":
                 if (arg.length === 0 && (await pickModel())) break;
-                handleModelsCommand(arg);
+                await handleModelsCommand(arg);
                 break;
               case "mode":
                 handleModeCommand(arg);
@@ -3138,8 +3593,8 @@ async function main(argv: string[]): Promise<void> {
     .option("--provider <name>", "provider profile name or preset (sarvam, openai) to use for this run")
     .option(
       "--max-turns <n>",
-      "max model requests per user message",
-      parsePositiveInt("--max-turns"),
+      "max model requests per user message (0 or unset: no cap; the context window bounds the turn)",
+      parseNonNegativeInt("--max-turns"),
       DEFAULT_MAX_TURNS,
     )
     .option(

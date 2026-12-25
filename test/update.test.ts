@@ -67,14 +67,23 @@ describe("update source config", () => {
     await saveProvider(paths, { name: "sarvam", kind: "sarvam", baseUrl: "https://api.sarvam.ai/v2", apiKey: "sk_sarvam_test", model: "sarvam-105b" });
     await saveActiveProvider(paths, "sarvam");
     await saveUpdateUrl(paths, "https://example.com/sheyna/latest.json");
+    const savedProfile = {
+      name: "sarvam",
+      kind: "sarvam",
+      baseUrl: "https://api.sarvam.ai/v2",
+      apiKey: "sk_sarvam_test",
+      keys: [{ id: "default", apiKey: "sk_sarvam_test" }],
+      activeKeyId: "default",
+      model: "sarvam-105b",
+    };
     assert.deepEqual(await loadConfig(paths), {
-      providers: { sarvam: { name: "sarvam", kind: "sarvam", baseUrl: "https://api.sarvam.ai/v2", apiKey: "sk_sarvam_test", model: "sarvam-105b" } },
+      providers: { sarvam: savedProfile },
       activeProvider: "sarvam",
       updateUrl: "https://example.com/sheyna/latest.json",
     });
     await saveUpdateUrl(paths, null);
     assert.deepEqual(await loadConfig(paths), {
-      providers: { sarvam: { name: "sarvam", kind: "sarvam", baseUrl: "https://api.sarvam.ai/v2", apiKey: "sk_sarvam_test", model: "sarvam-105b" } },
+      providers: { sarvam: savedProfile },
       activeProvider: "sarvam",
     });
   });

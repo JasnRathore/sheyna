@@ -43,18 +43,54 @@ export const PROVIDER_PRESETS: Record<ProviderKind, ProviderPreset> = {
   },
 };
 
+/** One saved API key for a provider. A provider may hold several (work, personal, ...). */
+export interface ProviderKey {
+  /** Stable id, unique within the provider profile. */
+  id: string;
+  /** Optional human label ("work", "free tier", ...). */
+  label?: string;
+  apiKey: string;
+  /** Epoch ms of the last request that used this key, when known. */
+  lastUsedAt?: number;
+}
+
 /** A named provider connection saved in config.json. */
 export interface ProviderProfile {
   name: string;
   kind: ProviderKind;
   baseUrl: string;
+  /**
+   * All saved keys for this provider. The first key is the default; `activeKeyId`
+   * picks another. Legacy configs with a single `apiKey` are read as one key
+   * with id `"default"`, and `apiKey` is kept in sync with the active key on write.
+   */
+  keys?: ProviderKey[];
+  /** Key used for requests from this provider. Absent means the first key. */
+  activeKeyId?: string;
+  /** Legacy single-key field; mirrors the active key. Read when `keys` is absent. */
   apiKey?: string;
   /** Extra model ids to offer when /models is unavailable or incomplete. */
   models?: string[];
-  /** Preferred model for this provider. */
+  /** Preferred model for this provider (the default for a fresh selection). */
   model?: string;
   /** Output token budget sent as `max_tokens`. */
   maxTokens?: number;
+}
+
+/** The key a request to `profile` uses: the active key, else the first one. */
+export function activeKeyOf(profile: ProviderProfile): ProviderKey | undefined {
+  const keys = profile.keys ?? [];
+  if (keys.length === 0) return undefined;
+  if (profile.activeKeyId !== undefined) {
+    const active = keys.find((k) => k.id === profile.activeKeyId);
+    if (active !== undefined) return active;
+  }
+  return keys[0];
+}
+
+/** The API key string a request to `profile` uses (empty when none is saved). */
+export function activeKeyValue(profile: ProviderProfile): string {
+  return activeKeyOf(profile)?.apiKey ?? profile.apiKey ?? "";
 }
 
 export interface ModelReasoning {

@@ -5,8 +5,10 @@ import { Stepper } from "@/components/stepper";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
 
+type Option = { id: string; name: string; group?: string };
+
 type Props = {
-  label: string; value: string; options: { id: string; name: string }[]; onChange: (id: string) => void;
+  label: string; value: string; options: Option[]; onChange: (id: string) => void;
   disabled?: boolean; className?: string; wrapperClassName?: string; children: ReactNode;
   actions?: { label: string; icon: ReactNode; run: () => void }[];
 };
@@ -15,6 +17,14 @@ type Props = {
 export function Combobox({ label, value, options, onChange, disabled, className, wrapperClassName, children, actions }: Props) {
   const [open, setOpen] = useState(false);
   const pick = (run: () => void) => () => { setOpen(false); run(); };
+  // Options with a group are shown under a heading per group, in first-seen order.
+  const groups: { name: string; options: Option[] }[] = [];
+  for (const option of options) {
+    const name = option.group ?? "";
+    const last = groups[groups.length - 1];
+    if (last !== undefined && last.name === name) last.options.push(option);
+    else groups.push({ name, options: [option] });
+  }
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       {/* Only the trigger: arrows typed in the search field must stay with its caret. */}
@@ -25,19 +35,21 @@ export function Combobox({ label, value, options, onChange, disabled, className,
         </Popover.Trigger>
       </Stepper>
       <Popover.Portal>
-        <Popover.Content side="top" align="start" sideOffset={4} className="bg-popover z-50 w-64 overflow-hidden rounded-md border shadow-xl">
+        <Popover.Content side="top" align="start" sideOffset={4} className="bg-popover z-50 w-72 overflow-hidden rounded-md border shadow-xl">
           <Command defaultValue={value}>
             <CommandInput placeholder={"Search " + label.toLowerCase() + "s…"} />
             <CommandList>
               <CommandEmpty>Nothing found.</CommandEmpty>
-              <CommandGroup>
-                {options.map((o) => (
-                  <CommandItem key={o.id} value={o.id} keywords={[o.name]} onSelect={pick(() => o.id !== value && onChange(o.id))}>
-                    <span className="truncate">{o.name}</span>
-                    {o.id === value && <Check className="ml-auto size-4 shrink-0" />}
-                  </CommandItem>
-                ))}
-              </CommandGroup>
+              {groups.map((group, i) => (
+                <CommandGroup key={group.name || i} heading={group.name || undefined}>
+                  {group.options.map((o) => (
+                    <CommandItem key={o.id} value={o.id} keywords={o.group ? [o.name, o.group] : [o.name]} onSelect={pick(() => o.id !== value && onChange(o.id))}>
+                      <span className="truncate">{o.name}</span>
+                      {o.id === value && <Check className="ml-auto size-4 shrink-0" />}
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              ))}
             </CommandList>
             {/* Outside the list, so a search never hides the actions. */}
             {actions && (

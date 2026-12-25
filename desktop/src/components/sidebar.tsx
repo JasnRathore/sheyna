@@ -1,6 +1,5 @@
-import { ChevronRight, ChevronsUpDown, FolderPlus, KeyRound, Plus, Search, Settings, Trash2 } from "lucide-react";
+import { ChevronRight, FolderPlus, Plus, Search, Settings, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Combobox } from "@/components/combobox";
 import { Button } from "@/components/ui/button";
 import { ProjectIcon } from "@/components/project-icon";
 import { SessionIcon } from "@/components/session-icon";
@@ -16,8 +15,7 @@ type Props = {
   deleteProject: (path: string) => void;
   state: State; selectedId?: string | null; cwd: string; mini: boolean; live: LiveInfo[];
   projects: string[]; newSession: (path: string) => void;
-  openFolder: () => void; search: () => void; openSettings: () => void; settingsOpen?: boolean; command: (text: string) => void; open: (session: Session) => void;
-  addProvider: () => void;
+  openFolder: () => void; search: () => void; openSettings: () => void; settingsOpen?: boolean; open: (session: Session) => void;
 };
 
 /** Sessions by project folder: the open folder first, then by latest activity, then folders without any. */
@@ -43,26 +41,18 @@ const branch = [
   "first:before:-top-1 first:before:h-[calc(50%+0.25rem)]",
 ].join(" ");
 
-export function Sidebar({ renameSession, settleSession, deleteSession, deleteProject, state, selectedId, cwd, mini, live, projects: opened, newSession, openFolder, search, openSettings, settingsOpen, command, open, addProvider }: Props) {
+export function Sidebar({ renameSession, settleSession, deleteSession, deleteProject, state, selectedId, cwd, mini, live, projects: opened, newSession, openFolder, search, openSettings, settingsOpen, open }: Props) {
   const { catalog } = state;
   const selected = selectedId !== undefined ? selectedId : catalog?.sessionId;
-  const providers = catalog?.providers ?? [];
   const allSessions = catalog?.sessions ?? [];
   const projects = byProject(allSessions, cwd, opened);
   const settledSessions = allSessions.filter((s) => s.settled);
   const liveOf = (id: string) => live.find((l) => l.sessionId === id && l.live);
-  const useProvider = (p: string) => p !== catalog?.provider && command("/provider use " + p);
+  // There is no active provider: the session's model and its provider identify it.
+  const selectedProvider = catalog?.selection?.provider ?? catalog?.provider ?? "";
 
   const [deleting, setDeleting] = useState<string | null>(null);
 
-  const provider = (trigger: string, label: React.ReactNode, wrapper?: string) => (
-    <Combobox label="Provider" value={catalog?.provider ?? ""}
-      options={providers.map((p) => ({ id: p, name: p }))}
-      onChange={useProvider} className={trigger} wrapperClassName={wrapper}
-      actions={[{ label: "Add provider", icon: <KeyRound />, run: addProvider }]}>
-      {label}
-    </Combobox>
-  );
   const addProject = (
     <Button variant="ghost" size="icon" className="size-7" title="Add project" aria-label="Add project" onClick={openFolder}><FolderPlus /></Button>
   );
@@ -89,7 +79,6 @@ export function Sidebar({ renameSession, settleSession, deleteSession, deletePro
             </div>
           ))}
         </nav>
-        {provider("text-muted-foreground hover:text-foreground size-8 p-0", <KeyRound className="size-4" />)}
       </div>
     );
   }
@@ -123,7 +112,7 @@ export function Sidebar({ renameSession, settleSession, deleteSession, deletePro
               <div className="ml-5">
                 {project.sessions.map((s) => {
                   const info = liveOf(s.id);
-                  const differs = Boolean(info?.provider && catalog?.provider && info.provider !== catalog.provider);
+                  const differs = Boolean(info?.provider && selectedProvider && info.provider !== selectedProvider);
                   return (
                     <div key={s.id} className={branch}>
                       <SessionRow session={s} active={s.id === selected} live={Boolean(info)} running={Boolean(info?.busy)} provider={info?.provider} showProvider={differs} open={() => open(s)}
@@ -151,7 +140,7 @@ export function Sidebar({ renameSession, settleSession, deleteSession, deletePro
             <div className="mt-0.5 flex flex-col">
               {settledSessions.map((s) => {
                 const info = liveOf(s.id);
-                const differs = Boolean(info?.provider && catalog?.provider && info.provider !== catalog.provider);
+                const differs = Boolean(info?.provider && selectedProvider && info.provider !== selectedProvider);
                 return (
                   <SessionRow key={s.id} session={s} active={s.id === selected} live={Boolean(info)} running={Boolean(info?.busy)} provider={info?.provider} showProvider={differs} settled project={folderName(s.workspace)} open={() => open(s)}
                     rename={(title) => renameSession(s.id, title)} remove={() => deleteSession(s.id)} settle={() => settleSession(s.id, false)} />
@@ -161,7 +150,6 @@ export function Sidebar({ renameSession, settleSession, deleteSession, deletePro
           </details>
         )}
       </nav>
-      {provider("w-full justify-between border", <><span className="truncate">{catalog?.provider || "No provider"}</span><ChevronsUpDown className="size-3.5 shrink-0 opacity-50" /></>)}
     </div>
   );
 }

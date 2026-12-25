@@ -13,7 +13,7 @@ sheyna keeps the conversation history locally and sends the full message list to
 - Local message history, resumable sessions, context estimates, `/compact` summaries, `/rewind`, `/undo` and `/redo`.
 - Permission modes (`plan`, `ask`, `edit`, `auto`) and allow/ask/deny rules.
 - Text and image attachments. Text files are inlined as `<attached_file>` blocks. Images are sent as `image_url` data URLs to vision-capable models.
-- Named provider profiles with API keys stored in `~/.sheyna/config.json`.
+- Named provider profiles with one or more API keys each, stored in `~/.sheyna/config.json`; no active provider, just a selected model.
 - Sarvam AI model catalogue built in: context windows, vision support, reasoning levels and default token budgets.
 - Desktop app (Tauri + React) with sessions, approvals, changes review, settings and provider management.
 - Self-updater, `sheyna doctor` diagnostics and a background session daemon for `--tui`.
@@ -67,7 +67,7 @@ Sarvam models available in the built-in catalogue:
 | `kimi-k3.1-pro` | 1M | yes | low / medium / high / max (always on) | Provisioned Throughput model |
 | `qwen38-27b` | 256K | yes | low / high / max (can disable) | Qwen 3.8 27B |
 
-The live list comes from `GET https://api.sarvam.ai/v2/models`. Switch models with `-m <id>`, `/model <id>` or `/models`.
+The live list comes from `GET https://api.sarvam.ai/v2/models`. Switch models with `-m <id>`, `/model <id>` or `/models` (see [Picking a model](#picking-a-model)).
 
 ### Any OpenAI-compatible API
 
@@ -102,7 +102,7 @@ Choose a model provider
 
 ## Providers
 
-Provider profiles live in `~/.sheyna/config.json`:
+Provider profiles live in `~/.sheyna/config.json`. A provider is an endpoint plus one or more API keys; there is no "active provider". What is selected is a **model**, and the provider that serves it. The last used model is saved as `defaultModel` and is the default for new conversations; each session remembers the model it used.
 
 ```json
 {
@@ -111,7 +111,11 @@ Provider profiles live in `~/.sheyna/config.json`:
       "name": "sarvam",
       "kind": "sarvam",
       "baseUrl": "https://api.sarvam.ai/v2",
-      "apiKey": "sk_...",
+      "keys": [
+        { "id": "work", "label": "Work", "apiKey": "sk_..." },
+        { "id": "personal", "apiKey": "sk_..." }
+      ],
+      "activeKeyId": "work",
       "model": "sarvam-105b"
     },
     "local": {
@@ -121,9 +125,13 @@ Provider profiles live in `~/.sheyna/config.json`:
       "model": "qwen3"
     }
   },
-  "activeProvider": "sarvam"
+  "defaultModel": { "provider": "sarvam", "model": "sarvam-105b" }
 }
 ```
+
+- `keys` holds every saved key for the provider. `activeKeyId` picks the one requests use (the first key when omitted). A legacy single `apiKey` is read as one key with id `default`, and is kept in sync with the active key on write.
+- When a request fails with 401 or 429 and the provider has more keys, sheyna tries the next saved key and makes it the provider's active key.
+- `defaultModel` is the last used model. `--model`, `--provider` and the environment variables below override it for a run.
 
 Environment overrides take priority over saved profiles:
 
@@ -132,24 +140,37 @@ Environment overrides take priority over saved profiles:
 | `SHEYNA_BASE_URL` | Endpoint root. `sheyna` calls `{baseUrl}/chat/completions` and `{baseUrl}/models` |
 | `SHEYNA_API_KEY` | Key for the endpoint in `SHEYNA_BASE_URL` |
 | `SHEYNA_MODEL` | Model id for this run |
-| `SHEYNA_PROVIDER` | Saved profile name or preset (`sarvam`, `openai`) to use |
+| `SHEYNA_PROVIDER` | Saved profile name or preset (`sarvam`, `openai`) to start on |
 | `SHEYNA_MAX_TOKENS` | Override the output token budget |
 | `SARVAM_API_KEY` | Built-in Sarvam preset without a config file |
 | `OPENAI_API_KEY` | Built-in OpenAI preset without a config file |
 | `OPENAI_BASE_URL` / `OPENAI_API_BASE` | Base URL for the `OPENAI_API_KEY` preset (default `https://api.openai.com/v1`) |
 
-Manage providers in the REPL:
+### Picking a model
+
+The model picker lists every configured provider's models, grouped by provider. Picking a model selects its provider and key with it. In the REPL, `/models` prints the same groups and `/model <provider>/<id>` (or a bare `<id>` when it is unambiguous) switches.
 
 ```text
-/provider                              list profiles and the current provider
+/models                                list every provider's models, grouped
+/model work/glm5.3                     switch to glm5.3 on the provider named work
+/model glm5.3                          switch when the id is unique (or on the selected provider)
+```
+
+### Managing providers and keys
+
+```text
+/provider                              list profiles (no "current" provider)
 /provider add work sarvam              add a Sarvam profile named work
 /provider add local http://localhost:11434/v1
-/provider use work                     switch provider for this and later runs
-/provider set-key work                 replace a saved API key
+/provider keys work                    list the keys on work
+/provider key add work personal        add a key (prompts for a label and the secret)
+/provider key use work personal        make that key the one work uses
+/provider key remove work personal     remove a key (the last key cannot be removed)
+/provider set-key work                 replace the active key
 /provider remove work                  delete a profile
 ```
 
-`/provider add <name> [sarvam|openai|<base-url>]` asks for the remaining values. Keys are hidden while typing. The profile is saved only after `GET /models` accepts the connection.
+`/provider add <name> [sarvam|openai|<base-url>]` asks for the remaining values. Keys are hidden while typing. A key is saved only after `GET /models` accepts the connection. Adding a provider never switches the model you are using; pick one of its models with `/model <name>/<id>`.
 
 ### Reasoning and effort
 
@@ -180,7 +201,7 @@ Common flags:
 | --- | --- |
 | `-m, --model <id>` | Model id for this run |
 | `--provider <name>` | Provider profile or preset (`sarvam`, `openai`) |
-| `--max-turns <n>` | Maximum model requests per user message (default 40) |
+| `--max-turns <n>` | Optional cap on model requests per user message (default 0: no cap). When it runs out, the model gets one final tool-less request to summarise |
 | `--timeout <ms>` | Wall-clock limit for one exec script (default 180000) |
 | `--mode <mode>` | `plan`, `ask`, `edit` (default) or `auto` |
 | `-y, --yes` | Start in `auto` mode and skip approvals |
@@ -203,8 +224,8 @@ Common flags:
 | `/new`, `/clear` | Start a new conversation with a short carry-over summary |
 | `/continue` | Send unsent exec results or ask the model to keep going |
 | `/sessions`, `/resume <n\|id>` | List and resume saved sessions |
-| `/model [id]`, `/models [n\|id]` | List and switch models |
-| `/provider ...` | Manage API providers |
+| `/model [provider/id]`, `/models [n\|id]` | List every provider's models grouped, and switch |
+| `/provider ...` | Manage API providers and their keys |
 | `/mode [name]` | Change permission mode |
 | `/thinking [on\|off]`, `/effort [low\|medium\|high]` | Control `reasoning_effort` |
 | `/compact`, `/context` | Summarise now or show the context estimate |
@@ -223,7 +244,8 @@ Common flags:
 Every run (unless `--no-session`) writes a JSONL transcript and a `.messages.json` sidecar to `~/.sheyna/sessions/`. The transcript stores visible history. The sidecar stores the exact model-visible messages so `--continue` and `/resume` send the same conversation back to the API.
 
 - `/new` starts a fresh conversation and prepends a summary of the last exchanges.
-- `/compact` asks the model for a handoff summary, then resets the conversation. Auto-compaction runs before a message when the estimated context passes `--compact-at`.
+- `/compact` asks the model for a handoff summary, then resets the conversation. Auto-compaction runs when the estimated context passes `--compact-at` — before a message, and mid-turn between tool calls (the summary is carried into the turn's own next request, so the work continues without a `/continue`).
+- A turn is not capped by default: the context window (and auto-compaction) bound it. A reply cut off at the output token limit, or one with no visible output, is continued automatically (twice at most) before the turn ends.
 - `/rewind` restores the message history and conversation state to before an earlier message, optionally restoring workspace files too.
 - `/undo` and `/redo` restore workspace snapshots taken before and after each message.
 

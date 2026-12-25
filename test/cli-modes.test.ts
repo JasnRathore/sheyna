@@ -205,7 +205,7 @@ describe("permission modes, models, thinking and effort (fake OpenAI-compatible 
     assert.equal(result.code, 0, result.stderr);
     assert.match(result.stderr, / 1\. fake-large {2}Large Model {2}\(current\)/);
     assert.match(result.stderr, / 2\. fake-small {2}Small Model/);
-    assert.match(result.stderr, /Model set to fake-small\./);
+    assert.match(result.stderr, /Model set to fake-small on environment\./);
     assert.match(result.stderr, /No model matches "nope"/);
     assert.match(result.stderr, /No model matches "9"/);
     assert.equal(completions[0]!.body.model, "fake-small");

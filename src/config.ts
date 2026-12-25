@@ -7,9 +7,11 @@ import {
   OPENAI_BASE_URL,
   PROVIDER_PRESETS,
   SARVAM_BASE_URL,
+  activeKeyValue,
   looksLikeSarvam,
   normalizeBaseUrl,
   parseProviderKind,
+  type ProviderKey,
   type ProviderKind,
   type ProviderProfile,
 } from "./providers.js";
@@ -23,11 +25,19 @@ export interface SessionSettings {
 export const DEFAULT_AUTO_SETTLE_DAYS = 7;
 export const MAX_AUTO_SETTLE_DAYS = 3650;
 
+/** The model selected for new conversations when the user has not picked one. */
+export interface ModelSelection {
+  provider: string;
+  model: string;
+}
+
 export interface StoredConfig {
   /** Named provider connections: name to profile. */
   providers?: Record<string, ProviderProfile>;
-  /** The provider selected for the next run. */
+  /** Legacy single active provider. Read only to seed a default selection; dropped on the next write. */
   activeProvider?: string;
+  /** Last used model, the default for new conversations and sessions without one of their own. */
+  defaultModel?: ModelSelection;
   /** Optional URL of the update manifest (`latest.json`). */
   updateUrl?: string;
   /** Settling and session list behavior. */
@@ -65,6 +75,48 @@ function nonEmptyString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/** Normalise a key id: letters, digits, ".", "_" or "-", max 32 characters. */
+export function isValidKeyId(id: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/.test(id);
+}
+
+/** Pick a key id based on `base` that is not already used by the profile. */
+export function uniqueKeyId(profile: ProviderProfile | null | undefined, base: string): string {
+  const taken = new Set((profile?.keys ?? []).map((k) => k.id.toLowerCase()));
+  const clean = isValidKeyId(base) ? base : "key";
+  if (!taken.has(clean.toLowerCase())) return clean;
+  for (let n = 2; ; n++) {
+    const candidate = `${clean}-${n}`;
+    if (candidate.length > 32) throw new Error("Key ids use letters, digits, '.', '_' or '-' (max 32 characters).");
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+}
+
+function parseKeyList(raw: unknown): ProviderKey[] {
+  const out: ProviderKey[] = [];
+  if (!Array.isArray(raw)) return out;
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const o = item as Record<string, unknown>;
+    const id = nonEmptyString(o["id"]);
+    const apiKey = nonEmptyString(o["apiKey"]);
+    if (id === undefined || apiKey === undefined || !isValidKeyId(id) || seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+    const label = nonEmptyString(o["label"]);
+    const lastUsedAtRaw = o["lastUsedAt"];
+    const lastUsedAt =
+      typeof lastUsedAtRaw === "number" && Number.isFinite(lastUsedAtRaw) && lastUsedAtRaw >= 0 ? Math.floor(lastUsedAtRaw) : undefined;
+    out.push({
+      id,
+      ...(label !== undefined ? { label } : {}),
+      apiKey,
+      ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
+    });
+  }
+  return out;
+}
+
 /** Parse one provider profile from config.json. Invalid entries are dropped. */
 export function parseProviderProfile(name: string, raw: unknown): ProviderProfile | null {
   if (!isValidProfileName(name) || raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -79,6 +131,16 @@ export function parseProviderProfile(name: string, raw: unknown): ProviderProfil
     return null;
   }
   const apiKey = nonEmptyString(obj["apiKey"]);
+  const keys = parseKeyList(obj["keys"]);
+  if (keys.length === 0 && apiKey !== undefined) keys.push({ id: "default", apiKey });
+  const activeKeyIdRaw = nonEmptyString(obj["activeKeyId"]);
+  // With keys present the profile always names the one it uses, defaulting to the first.
+  const activeKeyId =
+    keys.length === 0
+      ? undefined
+      : activeKeyIdRaw !== undefined && keys.some((k) => k.id === activeKeyIdRaw)
+        ? activeKeyIdRaw
+        : keys[0]!.id;
   const modelsRaw = Array.isArray(obj["models"]) ? obj["models"] : [];
   const models: string[] = [];
   for (const item of modelsRaw) {
@@ -90,15 +152,20 @@ export function parseProviderProfile(name: string, raw: unknown): ProviderProfil
   const maxTokensRaw = obj["maxTokens"];
   const maxTokens =
     typeof maxTokensRaw === "number" && Number.isFinite(maxTokensRaw) && maxTokensRaw >= 1 ? Math.floor(maxTokensRaw) : undefined;
-  return {
+  const profile: ProviderProfile = {
     name,
     kind,
     baseUrl,
-    ...(apiKey !== undefined ? { apiKey } : {}),
+    ...(keys.length > 0 ? { keys } : {}),
+    ...(activeKeyId !== undefined ? { activeKeyId } : {}),
     ...(models.length > 0 ? { models } : {}),
     ...(model !== undefined ? { model } : {}),
     ...(maxTokens !== undefined ? { maxTokens } : {}),
   };
+  // Keep the legacy single-key field in sync with the active key so older builds still work.
+  const active = activeKeyValue(profile);
+  if (active.length > 0) profile.apiKey = active;
+  return profile;
 }
 
 function parseProviders(raw: unknown): Record<string, ProviderProfile> | null {
@@ -569,14 +636,16 @@ export function resolveProvider(env: NodeJS.ProcessEnv = process.env, stored: St
     }
   }
 
-  const activeName = stored?.activeProvider;
-  if (typeof activeName === "string" && Object.hasOwn(profiles, activeName)) {
-    const profile = profiles[activeName] as ProviderProfile;
+  // The last used model picks the provider. Legacy configs only have activeProvider.
+  const wantedProfile = stored?.defaultModel?.provider ?? stored?.activeProvider;
+  if (typeof wantedProfile === "string" && Object.hasOwn(profiles, wantedProfile)) {
+    const profile = profiles[wantedProfile] as ProviderProfile;
     const kindKey = profile.kind === "sarvam" ? sarvamKey : openaiKey;
+    const storedModel = stored?.defaultModel?.provider === wantedProfile ? stored.defaultModel.model : undefined;
     return fromProfile(profile, {
       source: "config",
       ...(kindKey || genericKey ? { apiKey: kindKey || genericKey } : {}),
-      ...(envModel !== undefined ? { model: envModel } : {}),
+      ...(envModel !== undefined ? { model: envModel } : storedModel !== undefined ? { model: storedModel } : {}),
       ...(envMax !== undefined ? { maxTokens: envMax } : {}),
     });
   }
@@ -622,12 +691,25 @@ function parseStored(raw: string): StoredConfig | null {
   }
 }
 
+function parseSelection(raw: unknown, providers: Record<string, ProviderProfile> | null): ModelSelection | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const provider = nonEmptyString(o["provider"]);
+  const model = nonEmptyString(o["model"]);
+  if (provider === undefined || model === undefined) return null;
+  // A saved default that points at a provider which no longer exists is dropped.
+  if (providers !== null && !Object.hasOwn(providers, provider)) return null;
+  return { provider, model };
+}
+
 function parseStoredObject(obj: Record<string, unknown>): StoredConfig | null {
   const out: StoredConfig = {};
   const providers = parseProviders(obj["providers"]);
   if (providers !== null) out.providers = providers;
   const active = obj["activeProvider"];
   if (typeof active === "string" && providers !== null && Object.hasOwn(providers, active)) out.activeProvider = active;
+  const defaultModel = parseSelection(obj["defaultModel"], providers);
+  if (defaultModel !== null) out.defaultModel = defaultModel;
   const updateUrl = nonEmptyString(obj["updateUrl"]);
   if (updateUrl !== undefined) out.updateUrl = updateUrl;
   const sessionSettings = parseSessionSettings(obj["sessionSettings"]);
@@ -885,6 +967,11 @@ export async function saveUpdateUrl(paths: ConfigPaths, url: string | null): Pro
   });
 }
 
+/**
+ * @deprecated The active-provider concept is gone; selection is per session and
+ * the last used model is saved with saveDefaultModel. Kept as a no-op wrapper
+ * for older callers.
+ */
 export async function saveActiveProvider(paths: ConfigPaths, name: string | null): Promise<void> {
   await withConfigLock(paths, async () => {
     const raw = await readRawConfig(paths);
@@ -899,7 +986,130 @@ export async function saveActiveProvider(paths: ConfigPaths, name: string | null
   });
 }
 
+/** Remember the model that was used last, as the default for new conversations. */
+export async function saveDefaultModel(paths: ConfigPaths, selection: ModelSelection | null): Promise<void> {
+  await withConfigLock(paths, async () => {
+    const raw = await readRawConfig(paths);
+    if (selection === null) {
+      if (!Object.hasOwn(raw, "defaultModel")) return;
+      delete raw["defaultModel"];
+    } else {
+      raw["defaultModel"] = { provider: selection.provider, model: selection.model };
+    }
+    // The legacy active-provider field is no longer written once a default model exists.
+    if (selection !== null) delete raw["activeProvider"];
+    await writeRawConfig(paths, raw);
+  });
+}
+
+/** Add or replace a key on a saved profile, returning the updated profile. */
+export async function addProviderKey(
+  paths: ConfigPaths,
+  name: string,
+  key: { id: string; apiKey: string; label?: string },
+): Promise<ProviderProfile | null> {
+  let updated: ProviderProfile | null = null;
+  await withConfigLock(paths, async () => {
+    const raw = await readRawConfig(paths);
+    const providers = parseProviders(raw["providers"]) ?? {};
+    const existing = providers[name];
+    if (existing === undefined) return;
+    const keys = [...(existing.keys ?? [])];
+    const at = keys.findIndex((k) => k.id.toLowerCase() === key.id.toLowerCase());
+    const nextKey: ProviderKey = {
+      id: key.id,
+      ...(key.label !== undefined && key.label.length > 0 ? { label: key.label } : {}),
+      apiKey: key.apiKey,
+    };
+    if (at >= 0) keys[at] = { ...keys[at]!, ...nextKey };
+    else keys.push(nextKey);
+    const next: ProviderProfile = { ...existing, keys, activeKeyId: existing.activeKeyId ?? keys[0]!.id };
+    const clean = parseProviderProfile(name, next);
+    if (clean === null) return;
+    providers[name] = clean;
+    raw["providers"] = providers;
+    await writeRawConfig(paths, raw);
+    updated = clean;
+  });
+  return updated;
+}
+
+/** Select which key a profile uses for requests. Returns the updated profile, or null when missing. */
+export async function setActiveProviderKey(paths: ConfigPaths, name: string, keyId: string): Promise<ProviderProfile | null> {
+  let updated: ProviderProfile | null = null;
+  await withConfigLock(paths, async () => {
+    const raw = await readRawConfig(paths);
+    const providers = parseProviders(raw["providers"]) ?? {};
+    const existing = providers[name];
+    if (existing === undefined) return;
+    const keys = existing.keys ?? [];
+    if (!keys.some((k) => k.id === keyId)) return;
+    const next: ProviderProfile = { ...existing, activeKeyId: keyId };
+    const clean = parseProviderProfile(name, next);
+    if (clean === null) return;
+    providers[name] = clean;
+    raw["providers"] = providers;
+    await writeRawConfig(paths, raw);
+    updated = clean;
+  });
+  return updated;
+}
+
+/** Remove one key from a profile. Refuses to remove the last key. Returns the updated profile. */
+export async function removeProviderKey(paths: ConfigPaths, name: string, keyId: string): Promise<ProviderProfile | null> {
+  let updated: ProviderProfile | null = null;
+  await withConfigLock(paths, async () => {
+    const raw = await readRawConfig(paths);
+    const providers = parseProviders(raw["providers"]) ?? {};
+    const existing = providers[name];
+    if (existing === undefined) return;
+    const keys = existing.keys ?? [];
+    const remaining = keys.filter((k) => k.id !== keyId);
+    if (remaining.length === keys.length || remaining.length === 0) return;
+    const next: ProviderProfile = {
+      ...existing,
+      keys: remaining,
+      ...(existing.activeKeyId !== undefined && existing.activeKeyId !== keyId
+        ? { activeKeyId: existing.activeKeyId }
+        : { activeKeyId: remaining[0]!.id }),
+    };
+    const clean = parseProviderProfile(name, next);
+    if (clean === null) return;
+    providers[name] = clean;
+    raw["providers"] = providers;
+    await writeRawConfig(paths, raw);
+    updated = clean;
+  });
+  return updated;
+}
+
+/** Record when a key was last used. Missing profiles and keys are ignored. */
+export async function touchProviderKey(paths: ConfigPaths, name: string, keyId: string, now: number = Date.now()): Promise<void> {
+  await withConfigLock(paths, async () => {
+    const raw = await readRawConfig(paths);
+    const providers = parseProviders(raw["providers"]) ?? {};
+    const existing = providers[name];
+    if (existing === undefined) return;
+    const keys = existing.keys ?? [];
+    const at = keys.findIndex((k) => k.id === keyId);
+    if (at < 0) return;
+    keys[at] = { ...keys[at]!, lastUsedAt: now };
+    providers[name] = { ...existing, keys };
+    raw["providers"] = providers;
+    await writeRawConfig(paths, raw);
+  });
+}
+
 /** Serialise a profile without undefined fields (used by exports). */
 export function profileToJson(profile: ProviderProfile): Record<string, unknown> {
-  return withoutUndefined({ kind: profile.kind, baseUrl: profile.baseUrl, apiKey: profile.apiKey, models: profile.models, model: profile.model, maxTokens: profile.maxTokens });
+  return withoutUndefined({
+    kind: profile.kind,
+    baseUrl: profile.baseUrl,
+    apiKey: activeKeyValue(profile) || undefined,
+    keys: profile.keys,
+    activeKeyId: profile.activeKeyId,
+    models: profile.models,
+    model: profile.model,
+    maxTokens: profile.maxTokens,
+  });
 }

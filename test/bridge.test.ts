@@ -174,9 +174,9 @@ describe("desktop bridge", () => {
       const lastCatalog = [...bridge.events].reverse().find((event) => event.type === "catalog");
       assert.equal(lastCatalog?.model, "fake-small", "the old reply's model does not undo the choice");
       const cfg = JSON.parse(await fsp.readFile(path.join(bridge.home, "config.json"), "utf8")) as {
-        providers?: Record<string, { apiKey?: string }>;
+        providers?: Record<string, { apiKey?: string; keys?: { id: string; apiKey: string }[] }>;
       };
-      assert.equal(cfg.providers?.["second"]?.apiKey, "second-key");
+      assert.equal(cfg.providers?.["second"]?.keys?.[0]?.apiKey, "second-key");
     } finally {
       await bridge.stop();
     }
@@ -210,7 +210,8 @@ describe("desktop bridge", () => {
       const exported = await bridge.next("response");
       assert.equal(exported.result.version, 1);
       assert.equal(exported.result.providers["sarvam-test"].apiKey, "sk_sarvam_x");
-      assert.equal(exported.result.activeProvider, "sarvam-test", "adding a provider makes it active");
+      assert.deepEqual(exported.result.providers["sarvam-test"].keys, [{ id: "default", apiKey: "sk_sarvam_x" }]);
+      assert.equal(exported.result.activeProvider, null, "saving a provider no longer makes it active");
 
       bridge.send({
         type: "request",
@@ -238,16 +239,18 @@ describe("desktop bridge", () => {
       const removed = await bridge.next("response");
       assert.equal(removed.result.removed, true);
       assert.deepEqual(removed.result.providers, ["imported"]);
-      const cleared = await bridge.until((e) => e.type === "catalog" && e.provider === "");
-      assert.deepEqual(cleared.models, []);
-      assert.equal(cleared.model, "");
+      // Removing a provider that was not selected leaves the selection alone.
+      const catalog = await bridge.until((e) => e.type === "catalog" && Array.isArray(e.providers) && e.providers.length === 1);
+      assert.equal(catalog.provider, "environment");
+      assert.equal(catalog.model, "fake-large");
+      assert.deepEqual(catalog.providerGroups.map((g) => g.provider), ["environment", "imported"]);
 
     } finally {
       await bridge.stop();
     }
   });
 
-  it("starts with no provider configured and activates the first provider saved through the bridge", async () => {
+  it("starts with no provider configured and selects the first provider saved through the bridge", async () => {
     const bridge = await startBridge([{ text: "Configured and ready." }], { apiKey: null, apiKeys: ["sk_sarvam_ui"] });
     try {
       await bridge.next("idle");
@@ -265,16 +268,23 @@ describe("desktop bridge", () => {
       const saved = await bridge.next("response");
       assert.equal(saved.id, 50);
       assert.equal(saved.result.provider.name, "sarvam");
-      assert.equal(saved.result.provider.apiKey, "sk_sarvam_ui");
+      assert.equal(saved.result.provider.keys?.[0]?.apiKey, "sk_sarvam_ui");
+      assert.equal(saved.result.provider.activeKeyId, "default");
 
       const catalog = await bridge.until((e) => e.type === "catalog" && e.provider === "sarvam");
       assert.deepEqual(catalog.providers, ["sarvam"]);
       assert.equal(catalog.model, "fake-large");
       assert.ok(catalog.models.length > 0);
       assert.equal(catalog.baseUrl, bridge.fake.url);
+      assert.deepEqual(catalog.providerGroups?.map((g) => g.provider), ["sarvam"]);
+      assert.equal(catalog.providerGroups?.[0]?.models?.some((m) => m.id === "fake-large"), true);
 
-      const cfg = JSON.parse(await fsp.readFile(path.join(bridge.home, "config.json"), "utf8")) as { activeProvider?: string };
-      assert.equal(cfg.activeProvider, "sarvam");
+      const cfg = JSON.parse(await fsp.readFile(path.join(bridge.home, "config.json"), "utf8")) as {
+        activeProvider?: string;
+        defaultModel?: { provider: string; model: string };
+      };
+      assert.equal(cfg.activeProvider, undefined, "there is no active provider any more");
+      assert.deepEqual(cfg.defaultModel, { provider: "sarvam", model: "fake-large" });
 
       bridge.send({ type: "submit", text: "say hi" });
       assert.equal((await bridge.next("delta")).text, "Configured and ready.");
@@ -304,7 +314,11 @@ describe("desktop bridge", () => {
       });
       const saved = await bridge.next("response");
       assert.equal(saved.id, 70);
-      await bridge.until((e) => e.type === "catalog" && e.provider === "fixed");
+      // The rejected environment key stays selected until a model is picked on the new provider.
+      await bridge.until((e) => e.type === "catalog" && e.provider === "environment" && e.providerGroups.some((g) => g.provider === "fixed"));
+      bridge.send({ type: "request", id: 71, method: "useModel", params: { provider: "fixed", model: "fake-large" } });
+      assert.equal((await bridge.next("response")).id, 71);
+      await bridge.until((e) => e.type === "catalog" && e.provider === "fixed" && e.model === "fake-large");
       bridge.send({ type: "submit", text: "hello" });
       assert.equal((await bridge.next("delta")).text, "Fixed and ready.");
       await bridge.next("idle");

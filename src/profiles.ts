@@ -4,14 +4,18 @@ import {
   loadConfig,
   parseProviderProfile,
   saveActiveProvider,
+  saveDefaultModel,
   saveProvider,
   type ConfigPaths,
 } from "./config.js";
-import { presetFor, type ProviderKind, type ProviderProfile } from "./providers.js";
+import { activeKeyOf, presetFor, type ProviderKind, type ProviderProfile } from "./providers.js";
 
 export interface ExportedProvidersBundle {
   version: 1;
   exportedAt: string;
+  /** Last used model, carried with the profiles. */
+  defaultModel?: { provider: string; model: string } | null;
+  /** @deprecated Legacy field; kept for older importers. */
   activeProvider: string | null;
   providers: Record<string, ProviderProfile>;
 }
@@ -34,7 +38,8 @@ export async function exportProvidersBundle(paths: ConfigPaths): Promise<Exporte
   return {
     version: 1,
     exportedAt: new Date().toISOString(),
-    activeProvider: cfg?.activeProvider ?? null,
+    defaultModel: cfg?.defaultModel ?? null,
+    activeProvider: cfg?.defaultModel?.provider ?? cfg?.activeProvider ?? null,
     providers,
   };
 }
@@ -84,10 +89,29 @@ export async function importProvidersBundle(
   }
 
   const active = obj["activeProvider"];
-  if (typeof active === "string" && rawProviders === obj["providers"] && Object.hasOwn(rawProviders, active)) {
+  const defaultModelRaw = obj["defaultModel"];
+  const importedDefault =
+    defaultModelRaw !== null && typeof defaultModelRaw === "object" && !Array.isArray(defaultModelRaw)
+      ? (defaultModelRaw as Record<string, unknown>)
+      : null;
+  if (rawProviders === obj["providers"]) {
     const after = await loadConfig(paths);
-    if (after?.activeProvider === undefined && after?.providers !== undefined && Object.hasOwn(after.providers, active)) {
-      await saveActiveProvider(paths, active);
+    if (after?.defaultModel === undefined && after?.providers !== undefined) {
+      const providerName =
+        importedDefault !== null && typeof importedDefault["provider"] === "string"
+          ? importedDefault["provider"]
+          : typeof active === "string"
+            ? active
+            : null;
+      const modelId = importedDefault !== null && typeof importedDefault["model"] === "string" ? importedDefault["model"] : undefined;
+      if (providerName !== null && Object.hasOwn(after.providers, providerName)) {
+        const profile = after.providers[providerName]!;
+        const fallback = profile.model ?? (modelId !== undefined && modelId.length > 0 ? modelId : undefined);
+        if (fallback !== undefined) await saveDefaultModel(paths, { provider: providerName, model: fallback });
+        else if (typeof active === "string") await saveActiveProvider(paths, active);
+      } else if (typeof active === "string" && Object.hasOwn(after.providers, active)) {
+        await saveActiveProvider(paths, active);
+      }
     }
   }
 
@@ -101,18 +125,29 @@ export async function importProvidersBundle(
   };
 }
 
+export interface ProviderKeyCheck {
+  keyId: string;
+  label?: string;
+  status: "valid" | "invalid" | "missing" | "error";
+  modelCount?: number;
+  models?: string[];
+  error?: string;
+}
+
 export interface ProviderCheckResult {
   name: string;
   status: "valid" | "invalid" | "missing" | "error";
   kind: ProviderKind;
   baseUrl: string;
+  /** Per-key results when the profile has keys. */
+  keys?: ProviderKeyCheck[];
   modelCount?: number;
   models?: string[];
   error?: string;
   checkedAt: number;
 }
 
-/** Verify one provider profile by listing its models with the saved key. */
+/** Verify one provider profile by listing its models with its active key (and every saved key). */
 export async function checkProviderStatus(
   name: string,
   profile: ProviderProfile,
@@ -120,39 +155,59 @@ export async function checkProviderStatus(
 ): Promise<ProviderCheckResult> {
   const checkedAt = Date.now();
   const preset = presetFor(profile.kind);
-  if (!preset.keyOptional && (profile.apiKey ?? "").trim().length === 0) {
-    return { name, status: "missing", kind: profile.kind, baseUrl: profile.baseUrl, error: "No API key saved.", checkedAt };
-  }
-  try {
-    const client = new ChatClient({
-      baseUrl: profile.baseUrl,
-      kind: profile.kind,
-      ...(profile.apiKey ? { apiKey: profile.apiKey } : {}),
-      ...(opts.env ? { env: opts.env } : {}),
-    });
-    const models = await client.listModels(AbortSignal.timeout(opts.timeoutMs ?? 12_000));
-    return {
-      name,
-      status: "valid",
-      kind: profile.kind,
-      baseUrl: profile.baseUrl,
-      modelCount: models.length,
-      models: models.map((m) => m.id),
-      checkedAt,
-    };
-  } catch (err) {
-    if (err instanceof ApiError && err.kind === "auth") {
-      return { name, status: "invalid", kind: profile.kind, baseUrl: profile.baseUrl, error: err.message, checkedAt };
+  const keys = profile.keys ?? [];
+  const keyChecks: ProviderKeyCheck[] = [];
+  const targets = keys.length > 0 ? keys : [{ id: "default", apiKey: profile.apiKey ?? "" }];
+  for (const key of targets) {
+    const label = key.label !== undefined && key.label.length > 0 ? key.label : undefined;
+    if (!preset.keyOptional && key.apiKey.trim().length === 0) {
+      keyChecks.push({ keyId: key.id, ...(label !== undefined ? { label } : {}), status: "missing", error: "No API key saved." });
+      continue;
     }
-    return {
-      name,
-      status: "error",
-      kind: profile.kind,
-      baseUrl: profile.baseUrl,
-      error: describeApiError(err).split("\n")[0] ?? (err instanceof Error ? err.message : String(err)),
-      checkedAt,
-    };
+    try {
+      const client = new ChatClient({
+        baseUrl: profile.baseUrl,
+        kind: profile.kind,
+        ...(key.apiKey ? { apiKey: key.apiKey } : {}),
+        ...(opts.env ? { env: opts.env } : {}),
+      });
+      const models = await client.listModels(AbortSignal.timeout(opts.timeoutMs ?? 12_000));
+      keyChecks.push({
+        keyId: key.id,
+        ...(label !== undefined ? { label } : {}),
+        status: "valid",
+        modelCount: models.length,
+        models: models.map((m) => m.id),
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.kind === "auth") {
+        keyChecks.push({ keyId: key.id, ...(label !== undefined ? { label } : {}), status: "invalid", error: err.message });
+      } else {
+        keyChecks.push({
+          keyId: key.id,
+          ...(label !== undefined ? { label } : {}),
+          status: "error",
+          error: describeApiError(err).split("\n")[0] ?? (err instanceof Error ? err.message : String(err)),
+        });
+      }
+    }
   }
+  const rank = (s: ProviderKeyCheck["status"]): number => (s === "valid" ? 0 : s === "error" ? 1 : s === "missing" ? 2 : 3);
+  const worst = [...keyChecks].sort((a, b) => rank(b.status) - rank(a.status))[0];
+  const active = activeKeyOf(profile);
+  const activeCheck = keyChecks.find((k) => k.keyId === (active?.id ?? "default")) ?? worst;
+  const status = activeCheck?.status ?? "missing";
+  return {
+    name,
+    status,
+    kind: profile.kind,
+    baseUrl: profile.baseUrl,
+    ...(keyChecks.length > 0 ? { keys: keyChecks } : {}),
+    ...(activeCheck?.modelCount !== undefined ? { modelCount: activeCheck.modelCount } : {}),
+    ...(activeCheck?.models !== undefined ? { models: activeCheck.models } : {}),
+    ...(activeCheck?.error !== undefined ? { error: activeCheck.error } : {}),
+    checkedAt,
+  };
 }
 
 /** Shared status line for undelivered exec results kept across turns. */

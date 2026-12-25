@@ -208,6 +208,22 @@ export function withPendingResults(
 }
 
 /**
+ * Sent as the final message when the turn reached its request budget: the model
+ * gets one last request with no tools available, to summarise where the work
+ * stands instead of being cut off mid-task.
+ */
+export const FINAL_STEP_PROMPT =
+  "[sheyna] This is the final step of this request: tools will not run any more in this turn. Reply in plain text only, with no exec block: summarise what you did, what is left, and the exact next step.";
+
+/** Sent when a reply stopped at the output token limit; the turn continues automatically. */
+export const CONTINUE_AFTER_OUTPUT_LIMIT =
+  "[sheyna] Your last response hit the output token limit and was cut off. Do not apologise or repeat yourself: continue exactly where you stopped, breaking the remaining work into smaller steps.";
+
+/** Sent when the model answered with nothing visible; the turn continues automatically. */
+export const CONTINUE_AFTER_EMPTY_RESPONSE =
+  "[sheyna] Your previous response had no visible output. Continue and produce a visible response.";
+
+/**
  * Sent when the model put tool-calling code in a non-exec fence. Plain text,
  * like any follow-up message, so it needs no wrapper.
  */

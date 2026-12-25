@@ -231,6 +231,30 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
   const model = state.catalog?.model ?? "";
   const effort = state.catalog?.effort ?? "medium";
   const setEffort = (id: string) => command("/effort " + id);
+  // The picker lists every provider's models, grouped by provider: picking one
+  // selects that provider and model together (there is no separate active provider).
+  const groups = state.catalog?.providerGroups ?? [];
+  const selectedProvider = state.catalog?.selection?.provider ?? state.catalog?.provider ?? "";
+  const groupedOptions = groups.length > 0
+    ? groups.flatMap((group) =>
+        group.models.map((m) => ({
+          id: group.provider + "/" + m.id,
+          name: m.name,
+          group: group.provider + (group.error ? "  (error)" : ""),
+        })),
+      )
+    : models.map((m) => ({ id: selectedProvider + "/" + m.id, name: m.name }));
+  const currentValue = model ? selectedProvider + "/" + model : "";
+  const hasCurrent = groupedOptions.some((o) => o.id === currentValue);
+  const modelOptions = currentValue && !hasCurrent
+    ? [{ id: currentValue, name: model, group: selectedProvider || "Current" }, ...groupedOptions]
+    : groupedOptions;
+  const chooseModel = (id: string) => {
+    const slash = id.indexOf("/");
+    if (slash <= 0) return command("/model " + id);
+    command("/model " + id.slice(0, slash) + "/" + id.slice(slash + 1));
+  };
+  const currentLabel = models.find((m) => m.id === model)?.name ?? (model || "Model");
 
   return (
     <div className="relative">
@@ -299,10 +323,9 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
             </SelectContent>
           </Select>
           </Stepper>
-          <Combobox label="Model" value={model} onChange={(id) => command("/model " + id)}
-            options={model && !models.some((m) => m.id === model) ? [{ id: model, name: model }, ...models] : models}
+          <Combobox label="Model" value={currentValue} onChange={chooseModel} options={modelOptions}
             className="text-muted-foreground h-7 min-w-0 max-w-60">
-            <span className="truncate">{models.find((m) => m.id === model)?.name ?? (model || "Model")}</span>
+            <span className="truncate">{currentLabel}</span>
             <ChevronsUpDown className="size-3.5 shrink-0 opacity-50" />
           </Combobox>
           <Stepper ids={EFFORTS.map(([id]) => id)} value={effort} onChange={setEffort}>

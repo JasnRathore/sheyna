@@ -486,7 +486,7 @@ export function App() {
       <div className="relative flex h-full">
         <WindowControls />
         <motion.aside initial={false} animate={{ width: sidebar ? 256 : 56 }} transition={{ type: "spring", stiffness: 400, damping: 40 }} className="shrink-0 overflow-hidden">
-          <Sidebar renameSession={renameSession} settleSession={settleSession} deleteSession={deleteSession} deleteProject={deleteProject} state={sidebarState} selectedId={settingsOpen ? null : selectedId} cwd={sidebarCwd} mini={!sidebar} live={live} open={open} projects={projects.filter((p) => !hidden.has(folderKey(p)))} newSession={newSession} openFolder={openFolder} search={() => setPalette(true)} openSettings={() => setSettingsOpen((v) => !v)} settingsOpen={settingsOpen} command={command} addProvider={() => setAddingProvider(true)} />
+          <Sidebar renameSession={renameSession} settleSession={settleSession} deleteSession={deleteSession} deleteProject={deleteProject} state={sidebarState} selectedId={settingsOpen ? null : selectedId} cwd={sidebarCwd} mini={!sidebar} live={live} open={open} projects={projects.filter((p) => !hidden.has(folderKey(p)))} newSession={newSession} openFolder={openFolder} search={() => setPalette(true)} openSettings={() => setSettingsOpen((v) => !v)} settingsOpen={settingsOpen} />
         </motion.aside>
         <main className={"bg-background my-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border shadow-sm" + (review && active && !settingsOpen ? "" : " mr-2")}>
           <header data-tauri-drag-region className={"flex h-11 shrink-0 items-center gap-2 border-b px-2" + (review && active && !settingsOpen ? "" : " pr-[118px]")}>
@@ -506,7 +506,7 @@ export function App() {
                 providers={sidebarCatalog?.providers ?? []}
                 activeProvider={provider}
                 providerKind={sidebarCatalog?.providerKind}
-                models={sidebarCatalog?.models ?? []}
+                model={sidebarCatalog?.model ?? ""}
                 baseUrl={sidebarCatalog?.baseUrl ?? ""}
                 projects={projects}
                 hiddenProjects={hiddenProjects}
@@ -515,7 +515,6 @@ export function App() {
                 setReopenLast={updateReopenLast}
                 startMinimized={startMinimized}
                 setStartMinimized={updateStartMinimized}
-                command={command}
                 addProject={() => void openFolder()}
                 hideProject={deleteProject}
                 restoreProject={restoreProject}
@@ -601,14 +600,16 @@ export function App() {
           </CommandGroup>
           <CommandGroup heading="Providers">
             <CommandItem onSelect={run(() => setAddingProvider(true))}><KeyRound />Add provider</CommandItem>
-            {sidebarCatalog?.providers.filter((p) => p !== provider).map((p) => (
-              <CommandItem key={p} value={"provider " + p} onSelect={run(() => command("/provider use " + p))}>
-                <KeyRound />Switch to {p}
-              </CommandItem>
-            ))}
           </CommandGroup>
           <CommandGroup heading="Model">
-            {sidebarCatalog?.models.map((m) => (
+            {(sidebarCatalog?.providerGroups ?? []).flatMap((group) =>
+              group.models.map((m) => (
+                <CommandItem key={group.provider + "/" + m.id} value={"model " + group.provider + "/" + m.id} keywords={[m.name, group.provider]} onSelect={run(() => command("/model " + group.provider + "/" + m.id))}>
+                  <Cpu />{group.provider} / {m.name}
+                </CommandItem>
+              )),
+            )}
+            {(sidebarCatalog?.providerGroups ?? []).length === 0 && (sidebarCatalog?.models ?? []).map((m) => (
               <CommandItem key={m.id} value={"model " + m.id} keywords={[m.name]} onSelect={run(() => command("/model " + m.id))}><Cpu />{m.name}</CommandItem>
             ))}
           </CommandGroup>
