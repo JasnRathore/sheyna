@@ -1,0 +1,317 @@
+# sheyna
+
+A small TypeScript coding agent for OpenAI-compatible chat completions APIs, with first-class support for Sarvam AI. Instead of handing the model a dozen native tools, it gets one native tool, `exec`, through Chat Completions function calling, and writes short JavaScript programs that call typed host tools (`tools.fs.*`, `tools.shell.run`, `tools.git.*`, `tools.diagnostics.run`, `tools.web.fetch`, `tools.ask.user`, `tools.agent.run`) in a sandbox. Only what a script passes to `text()` comes back into the model's context.
+
+Inspired by [Why Agents Are Soon Only Going to Have 1 Tool](https://www.philschmid.de/code-mode) (Phil Schmid, Nov 2026).
+
+sheyna keeps the conversation history locally and sends the full message list to `POST {baseUrl}/chat/completions` on every request. It works with Sarvam AI (`https://api.sarvam.ai/v2`), OpenAI, OpenRouter, Ollama, LM Studio and any other endpoint that speaks the OpenAI Chat Completions protocol.
+
+## Features
+
+- One `exec` tool with typed TypeScript declarations for the file system, shell, git, diagnostics, web fetch, user questions and sub-agents.
+- Streaming replies with live prose, exec previews and tool traces.
+- Local message history, resumable sessions, context estimates, `/compact` summaries, `/rewind`, `/undo` and `/redo`.
+- Permission modes (`plan`, `ask`, `edit`, `auto`) and allow/ask/deny rules.
+- Text and image attachments. Text files are inlined as `<attached_file>` blocks. Images are sent as `image_url` data URLs to vision-capable models.
+- Named provider profiles with API keys stored in `~/.sheyna/config.json`.
+- Sarvam AI model catalogue built in: context windows, vision support, reasoning levels and default token budgets.
+- Desktop app (Tauri + React) with sessions, approvals, changes review, settings and provider management.
+- Self-updater, `sheyna doctor` diagnostics and a background session daemon for `--tui`.
+
+## Requirements
+
+- Node.js 20 or newer.
+- Optional: Bun >= 1.3.14 for the full-screen `--tui` interface. Node >= 26.4.0 also works.
+
+## Install
+
+```bash
+npm install
+npm run build
+npm link            # optional: puts `sheyna` on your PATH
+```
+
+The Windows installer and standalone `sheyna-cli.exe` need no Node.js installation. Build them with `npm run bundle:cli`, `npm run bundle:standalone` and `npm run build` in `desktop/`.
+
+## Quick start
+
+### Sarvam AI
+
+Get an API key from <https://dashboard.sarvam.ai/> and export it:
+
+```powershell
+$env:SARVAM_API_KEY = "sk_..."
+sheyna "Add input validation to src/parse.ts and run the tests"
+```
+
+```bash
+export SARVAM_API_KEY=sk_...
+sheyna "Add input validation to src/parse.ts and run the tests"
+```
+
+Sarvam defaults to `https://api.sarvam.ai/v2` and the model `sarvam-105b`. The API key is sent as both `Authorization: Bearer` and `api-subscription-key`. Requests include the `x-session-affinity` header so multi-turn conversations reuse cached prompt context.
+
+Sarvam models available in the built-in catalogue:
+
+| Model ID | Context | Images | Reasoning | Notes |
+| --- | --- | --- | --- | --- |
+| `sarvam-105b` | 128K | no | low / medium / high | Default. Flagship Sarvam model for reasoning, coding and agents |
+| `sarvam-105b-conversations` | 32K | no | none | Conversational variant for dialogue and voice agents |
+| `glm5.3` | 1M | no | low / high / max | Text reasoning and coding |
+| `glm5.3-flash` | 1M | yes | low / high / max | Faster GLM with image input |
+| `gemma4` | 256K | yes | low / high / max (off by default) | Gemma 4 31B |
+| `deepseekv4.1-flash-1017` | 1M | yes | low / high / max (can disable) | DeepSeek V4.1 Flash |
+| `deepseekv4.1-flash-1017-interactive` | 1M | yes | low / high / max (can disable) | Higher-throughput deployment |
+| `deepseekv4.1-flash-1214` | 1M | yes | low / high / max (can disable) | Newest DeepSeek V4.1 Flash checkpoint |
+| `deepseekv4-pro` | 1M | no | low / high / max (can disable) | Provisioned Throughput model |
+| `kimi-k3.1-pro` | 1M | yes | low / medium / high / max (always on) | Provisioned Throughput model |
+| `qwen38-27b` | 256K | yes | low / high / max (can disable) | Qwen 3.8 27B |
+
+The live list comes from `GET https://api.sarvam.ai/v2/models`. Switch models with `-m <id>`, `/model <id>` or `/models`.
+
+### Any OpenAI-compatible API
+
+Set a base URL, an API key and optionally a model:
+
+```bash
+export SHEYNA_BASE_URL="https://api.openai.com/v1"
+export SHEYNA_API_KEY="sk-..."
+export SHEYNA_MODEL="gpt-4.1"
+sheyna "Explain this repository"
+```
+
+Local servers usually need no key:
+
+```bash
+export SHEYNA_BASE_URL="http://localhost:11434/v1"
+export SHEYNA_MODEL="qwen3"
+sheyna "Explain this repository"
+```
+
+`OPENAI_API_KEY` alone also configures `https://api.openai.com/v1`.
+
+### Interactive setup
+
+Run `sheyna` in a terminal with no provider configured. It asks for a provider type, base URL and API key, verifies the connection by listing models, and saves a named profile to `~/.sheyna/config.json`.
+
+```text
+Choose a model provider
+  1. Sarvam AI (built in; API key from dashboard.sarvam.ai)
+  2. OpenAI-compatible API (OpenAI, OpenRouter, Ollama, LM Studio, ...)
+```
+
+## Providers
+
+Provider profiles live in `~/.sheyna/config.json`:
+
+```json
+{
+  "providers": {
+    "sarvam": {
+      "name": "sarvam",
+      "kind": "sarvam",
+      "baseUrl": "https://api.sarvam.ai/v2",
+      "apiKey": "sk_...",
+      "model": "sarvam-105b"
+    },
+    "local": {
+      "name": "local",
+      "kind": "openai-compatible",
+      "baseUrl": "http://localhost:11434/v1",
+      "model": "qwen3"
+    }
+  },
+  "activeProvider": "sarvam"
+}
+```
+
+Environment overrides take priority over saved profiles:
+
+| Variable | Meaning |
+| --- | --- |
+| `SHEYNA_BASE_URL` | Endpoint root. `sheyna` calls `{baseUrl}/chat/completions` and `{baseUrl}/models` |
+| `SHEYNA_API_KEY` | Key for the endpoint in `SHEYNA_BASE_URL` |
+| `SHEYNA_MODEL` | Model id for this run |
+| `SHEYNA_PROVIDER` | Saved profile name or preset (`sarvam`, `openai`) to use |
+| `SHEYNA_MAX_TOKENS` | Override the output token budget |
+| `SARVAM_API_KEY` | Built-in Sarvam preset without a config file |
+| `OPENAI_API_KEY` | Built-in OpenAI preset without a config file |
+| `OPENAI_BASE_URL` / `OPENAI_API_BASE` | Base URL for the `OPENAI_API_KEY` preset (default `https://api.openai.com/v1`) |
+
+Manage providers in the REPL:
+
+```text
+/provider                              list profiles and the current provider
+/provider add work sarvam              add a Sarvam profile named work
+/provider add local http://localhost:11434/v1
+/provider use work                     switch provider for this and later runs
+/provider set-key work                 replace a saved API key
+/provider remove work                  delete a profile
+```
+
+`/provider add <name> [sarvam|openai|<base-url>]` asks for the remaining values. Keys are hidden while typing. The profile is saved only after `GET /models` accepts the connection.
+
+### Reasoning and effort
+
+`/thinking on` (or `--thinking`) sends `reasoning_effort` with requests. The value comes from `/effort low|medium|high` and is mapped to the closest level the active model accepts. Models that reason by default still reason when the field is omitted. `/thinking off` omits the field.
+
+### Attachments
+
+Use `/attach <path>`, `--attach <path>`, or paste and drop files in the desktop app.
+
+- Text files up to 5 MB are inlined as `<attached_file path="...">` blocks.
+- PNG, JPEG, GIF and WebP images up to 20 MB are sent as inline base64 `image_url` parts to models that accept image input. Text-only models skip images with a warning.
+- Other binary files are skipped with a warning.
+
+## CLI usage
+
+```text
+sheyna                                   interactive session in the current directory
+sheyna "Fix the failing test"            one-shot prompt
+git diff | sheyna                        piped stdin becomes the prompt
+sheyna --tui                             full-screen OpenTUI session
+sheyna -m glm5.3 "Refactor src/parse.ts"
+sheyna -y "Run the tests and fix failures"
+```
+
+Common flags:
+
+| Flag | Description |
+| --- | --- |
+| `-m, --model <id>` | Model id for this run |
+| `--provider <name>` | Provider profile or preset (`sarvam`, `openai`) |
+| `--max-turns <n>` | Maximum model requests per user message (default 40) |
+| `--timeout <ms>` | Wall-clock limit for one exec script (default 180000) |
+| `--mode <mode>` | `plan`, `ask`, `edit` (default) or `auto` |
+| `-y, --yes` | Start in `auto` mode and skip approvals |
+| `--thinking`, `--effort <level>` | Send `reasoning_effort` mapped from low, medium or high |
+| `--compact-at <percent>` | Auto-compact threshold (default 70, 0 turns it off) |
+| `--lazy-tools` | Send a compact tool index and fetch declarations with `tools.describe(...)` |
+| `--attach <path>` | Attach a file to the message (repeatable) |
+| `--stop-at-exec` | Stop reading a reply at its first closed `exec` block and run it immediately |
+| `--record <dir>` | Save raw SSE streams with keys and ids redacted |
+| `-c, --continue`, `-r, --resume <id>` | Resume saved sessions |
+| `--no-session` | Do not write a transcript |
+| `--quiet`, `--verbose`, `--no-color` | Output controls |
+| `--tui`, `--no-daemon` | Full-screen interface and daemon controls |
+
+## Interactive commands
+
+| Command | Purpose |
+| --- | --- |
+| `/help` | Show all commands and keys |
+| `/new`, `/clear` | Start a new conversation with a short carry-over summary |
+| `/continue` | Send unsent exec results or ask the model to keep going |
+| `/sessions`, `/resume <n\|id>` | List and resume saved sessions |
+| `/model [id]`, `/models [n\|id]` | List and switch models |
+| `/provider ...` | Manage API providers |
+| `/mode [name]` | Change permission mode |
+| `/thinking [on\|off]`, `/effort [low\|medium\|high]` | Control `reasoning_effort` |
+| `/compact`, `/context` | Summarise now or show the context estimate |
+| `/rewind`, `/undo`, `/redo` | Rewind the conversation or restore files |
+| `/rules [reload]` | Show permission rules |
+| `/attach <path>`, `/attachments [clear]` | Queue or clear attachments |
+| `/usage` | Token usage from the last request |
+| `/diff` | Workspace changes |
+| `/skills`, `/commands`, `/reload` | Skills, custom commands and project instructions |
+| `/exit` | Quit |
+
+`!cmd` runs a shell command yourself and sends its output to the model with your next message. `!!cmd` keeps it private.
+
+## Sessions and context
+
+Every run (unless `--no-session`) writes a JSONL transcript and a `.messages.json` sidecar to `~/.sheyna/sessions/`. The transcript stores visible history. The sidecar stores the exact model-visible messages so `--continue` and `/resume` send the same conversation back to the API.
+
+- `/new` starts a fresh conversation and prepends a summary of the last exchanges.
+- `/compact` asks the model for a handoff summary, then resets the conversation. Auto-compaction runs before a message when the estimated context passes `--compact-at`.
+- `/rewind` restores the message history and conversation state to before an earlier message, optionally restoring workspace files too.
+- `/undo` and `/redo` restore workspace snapshots taken before and after each message.
+
+Context usage is estimated from message sizes at about 3.5 characters per token. `/usage` shows the exact token counts reported by the provider for the last request.
+
+## Permissions and safety
+
+- `plan` is read-only. `ask` requires approval for every edit and shell command. `edit` applies file edits and asks before shell commands. `auto` skips prompts.
+- Rules live in `~/.sheyna/permissions.json` and `.sheyna/permissions.json`. Project files can add `deny` and `ask` rules but cannot add `allow` rules.
+- `exec` scripts run in a sandbox with typed host tools and no direct file system or network access. Private, loopback and link-local `web.fetch` targets are refused by default (set `SHEYNA_ALLOW_LOCAL_FETCH=1` only for local development).
+- Shell children do not inherit provider API keys.
+- `AGENTS.md` or `CLAUDE.md` in the workspace root and `~/.sheyna/AGENTS.md` provide project instructions.
+- API keys are stored in plain text in `~/.sheyna/config.json` (mode 0600 where supported). Treat that file like a password. Use `SHEYNA_HOME` to move the data folder.
+
+## Desktop app
+
+The desktop app is a Tauri window with a React UI (`desktop/src`).
+
+- Session sidebar, command palette (Ctrl+K), Markdown replies, approval cards and a changes review panel.
+- Settings for startup, sessions, providers, projects, import/export, paths and updates.
+- Providers tab: add Sarvam or OpenAI-compatible profiles, check connectivity, set keys, switch providers and export/import profiles. Exports contain API keys, so keep them private.
+- Background sessions continue in the daemon while the window is closed. Reopening attaches to running sessions.
+
+Run in development:
+
+```bash
+npm --prefix desktop install
+npm --prefix desktop run dev
+```
+
+Build installers with `npm --prefix desktop run build`.
+
+## Data folder and paths
+
+By default sheyna keeps provider profiles, sessions, history and cached config in `~/.sheyna` (`%USERPROFILE%\.sheyna` on Windows).
+
+A bootstrap file `~/.sheyna-location.json` stores a custom data folder and desktop CLI/Node paths:
+
+```bash
+sheyna paths
+sheyna paths --json
+sheyna paths --set-data D:\sheyna-data
+sheyna paths --reset-data
+sheyna paths --set-cli D:\tools\sheyna-cli.js
+sheyna paths --set-node C:\nodejs\node.exe
+```
+
+Precedence for the data folder: `SHEYNA_HOME`, then the test sandbox, then the saved custom folder, then `~/.sheyna`.
+
+## Doctor and updates
+
+```bash
+sheyna doctor            # check provider, API key, model list and settings
+sheyna doctor --ping     # also send one short test message
+```
+
+`sheyna update` checks a JSON manifest over HTTPS (plain HTTP is allowed only for localhost test servers), downloads the right asset for this platform and requires a matching sha256 checksum in the manifest.
+
+- Default source: `https://github.com/JasnRathore/sheyna/releases/latest/download/latest.json`
+- Override with `sheyna update --set-source <url>` or `SHEYNA_UPDATE_URL`. `SHEYNA_UPDATE_URL=off` disables checks.
+- Releases are published by GitHub Actions (`.github/workflows/release.yml`) when a `v*` tag matches the package versions.
+
+## Development
+
+```bash
+npm run dev            # run the CLI from TypeScript source
+npm run build          # compile to dist/
+npm run typecheck
+npm run test:ci        # build and run the hermetic suite
+npm run test           # same suite without rebuilding
+```
+
+Tests use a local fake OpenAI-compatible server (`test/fake-chat.ts`) and never contact a live provider. `SHEYNA_TEST=1` or `NODE_ENV=test` blocks non-loopback requests and ignores real environment keys.
+
+Source layout:
+
+```text
+src/openai-compat.ts   OpenAI-compatible chat completions client and SSE parser
+src/providers.ts       provider presets, Sarvam model catalogue, reasoning mapping
+src/config.ts          config.json, provider profiles, paths and history
+src/profiles.ts        provider export/import and connectivity checks
+src/agent.ts           Code Mode turn loop
+src/prompt.ts          system instructions and exec-result messages
+src/sandbox.ts         exec script runtime and host tool bridge
+src/cli.ts             CLI entry point, REPL, commands and bridge host
+src/doctor.ts          doctor command
+src/sessions.ts        transcripts, message sidecars and settling
+src/daemon.ts          background session daemon
+src/bridge.ts          JSON-lines protocol for the desktop app
+desktop/               Tauri + React desktop app
+```

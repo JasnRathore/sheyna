@@ -1,0 +1,251 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, promises as fsp } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { after, before, describe, it } from "node:test";
+import { startFakeChat, systemText, type FakeChat, type FakeChatOptions, type FakeTurn } from "./fake-chat.js";
+
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const cliPath = path.join(projectRoot, "dist", "cli.js");
+const F = "```";
+const execBlock = (code: string): string => F + "exec\n" + code + "\n" + F + "\n";
+
+interface RunResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (/^(ANTHROPIC_|CLAUDE|SHEYNA_|SARVAM_|OPENAI_)/i.test(key)) continue;
+    env[key] = value;
+  }
+  return { ...env, NO_COLOR: "1", SHEYNA_TEST: "1", NODE_ENV: "test", ...extra };
+}
+
+function runCli(args: string[], cwd: string, fake: FakeChat, home: string, stdin = ""): Promise<RunResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cliPath, ...args], {
+      cwd,
+      env: cleanEnv({ SHEYNA_API_KEY: "sk-test-key", SHEYNA_BASE_URL: fake.url, SHEYNA_HOME: home, HOME: home, USERPROFILE: home }),
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (c: string) => (stdout += c));
+    child.stderr.on("data", (c: string) => (stderr += c));
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("CLI timed out.\n--- stdout ---\n" + stdout + "\n--- stderr ---\n" + stderr));
+    }, 30_000);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr });
+    });
+    child.stdin.end(stdin);
+  });
+}
+
+const WRITE_SCRIPT =
+  'try { await tools.fs.writeFile({ path: "out.txt", content: "hello" }); text("wrote"); } catch (e) { text("blocked: " + e.message); }';
+
+describe("permission modes, models, thinking and effort (fake OpenAI-compatible API)", () => {
+  let tmpRoot: string;
+
+  before(async () => {
+    assert.ok(existsSync(cliPath), "run npm run build first (npm test does)");
+    tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "sheyna-cli-modes-"));
+  });
+  after(async () => {
+    await fsp.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  async function run(name: string, script: FakeTurn[], args: string[], stdin = "", options: FakeChatOptions = {}) {
+    const workspace = path.join(tmpRoot, name, "ws");
+    const home = path.join(tmpRoot, name, "home");
+    await fsp.mkdir(workspace, { recursive: true });
+    const fake = await startFakeChat(script, options);
+    try {
+      const result = await runCli(args, workspace, fake, home, stdin);
+      return { result, fake, workspace, completions: fake.completions() };
+    } finally {
+      await fake.close();
+    }
+  }
+  const exists = (p: string): Promise<boolean> => fsp.access(p).then(() => true, () => false);
+
+  it("--mode plan blocks writes, tells the model, and the model sees the error", async () => {
+    const { result, workspace, completions } = await run("plan", [{ text: execBlock(WRITE_SCRIPT) }, { text: "I would write out.txt." }], ["--no-session", "--mode", "plan", "write a file"]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await exists(path.join(workspace, "out.txt")), false);
+    assert.match(systemText(completions[0]!), /# Session settings\n\n- Permission mode: plan\. Read-only/);
+    assert.match(completions[1]!.body.prompt as string, /blocked: fs\.writeFile is disabled: permission mode is "plan"/);
+  });
+
+  it("the default mode (edit) applies writes without asking and adds no settings section", async () => {
+    const { result, workspace, completions } = await run("edit", [{ text: execBlock(WRITE_SCRIPT) }, { text: "done" }], ["--no-session", "write a file"]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await fsp.readFile(path.join(workspace, "out.txt"), "utf8"), "hello");
+    assert.ok(!(systemText(completions[0]!)).includes("# Session settings"));
+  });
+
+  it("--mode ask denies writes when running non-interactively", async () => {
+    const { result, workspace, completions } = await run("ask-noninteractive", [{ text: execBlock(WRITE_SCRIPT) }, { text: "ok" }], ["--no-session", "--mode", "ask", "write a file"]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await exists(path.join(workspace, "out.txt")), false);
+    assert.match(result.stderr, /file change denied \(permission mode ask, running non-interactively\)/);
+    assert.match(completions[1]!.body.prompt as string, /blocked: fs\.writeFile was denied by the user/);
+  });
+
+  it("--mode ask shows the change and applies it when the answer is y, not when it is n", async () => {
+    const yes = await run("ask-yes", [{ text: execBlock(WRITE_SCRIPT) }, { text: "done" }], ["--no-session", "--mode", "ask", "--interactive"], "write a file\ny\n/exit\n");
+    assert.equal(yes.result.code, 0, yes.result.stderr);
+    assert.match(yes.result.stderr, /fs\.writeFile out\.txt/);
+    assert.match(yes.result.stderr, /\+ hello/);
+    assert.equal(await fsp.readFile(path.join(yes.workspace, "out.txt"), "utf8"), "hello");
+
+    const no = await run("ask-no", [{ text: execBlock(WRITE_SCRIPT) }, { text: "done" }], ["--no-session", "--mode", "ask", "--interactive"], "write a file\nn\n/exit\n");
+    assert.equal(no.result.code, 0, no.result.stderr);
+    assert.equal(await exists(path.join(no.workspace, "out.txt")), false);
+    assert.match(no.completions[1]!.body.prompt as string, /denied by the user/);
+  });
+
+  it("-y starts in auto mode and applies writes", async () => {
+    const { result, workspace } = await run("yes", [{ text: execBlock(WRITE_SCRIPT) }, { text: "done" }], ["--no-session", "-y", "write a file"]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await exists(path.join(workspace, "out.txt")), true);
+    assert.match(result.stderr, /Permission mode: auto\./);
+  });
+
+  it("/mode switches modes at runtime and queues a notice for the model", async () => {
+    const { result, workspace, completions } = await run(
+      "mode-command",
+      [{ text: execBlock(WRITE_SCRIPT) }, { text: "I cannot write in plan mode." }, { text: "Fine." }],
+      ["--no-session", "--interactive"],
+      "/mode\n/mode bogus\n/mode plan\n/mode plan\nwrite a file\n/mode edit\nagain\n/exit\n",
+    );
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stderr, /Permission mode: edit\. File edits are applied directly/);
+    assert.match(result.stderr, /Unknown mode "bogus"/);
+    assert.match(result.stderr, /Permission mode: plan\. Read-only/);
+    assert.match(result.stderr, /Already in plan mode\./);
+    assert.equal(await exists(path.join(workspace, "out.txt")), false);
+    assert.match(systemText(completions[0]!), /- Permission mode: plan\./, "a new conversation gets the mode in its instructions");
+    assert.ok(!(systemText(completions[0]!)).includes("Permission mode changed"));
+    assert.match(completions[2]!.body.prompt as string, /^\[sheyna\] Permission mode changed to edit\./);
+  });
+
+  it("rejects an unknown --mode or --effort before making any request", async () => {
+    const badMode = await run("bad-mode", [{ text: "never" }], ["--no-session", "--mode", "bogus", "x"]);
+    assert.equal(badMode.result.code, 1);
+    assert.match(badMode.result.stderr, /Unknown --mode "bogus"\. Use one of: plan, ask, edit, auto\./);
+    assert.equal(badMode.completions.length, 0);
+    const badEffort = await run("bad-effort", [{ text: "never" }], ["--no-session", "--effort", "extreme", "x"]);
+    assert.equal(badEffort.result.code, 1);
+    assert.match(badEffort.result.stderr, /Unknown --effort "extreme"/);
+  });
+
+  it("/thinking on sends reasoning_effort and /thinking off omits it", async () => {
+    const { result, completions } = await run(
+      "thinking",
+      [{ text: "one" }, { text: "two" }],
+      ["--no-session", "--interactive"],
+      "/thinking on\nfirst\n/thinking off\nsecond\n/thinking maybe\n/exit\n",
+    );
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stderr, /Reasoning is on for new messages/);
+    assert.match(result.stderr, /Reasoning is off\. Requests omit reasoning_effort\./);
+    assert.match(result.stderr, /Usage: \/thinking \[on\|off\]/);
+    assert.equal(completions[0]!.body.reasoning_effort, "medium");
+    assert.equal(completions[1]!.body.reasoning_effort, undefined);
+  });
+
+  it("--thinking turns it on from the start", async () => {
+    const { completions } = await run("thinking-flag", [{ text: "ok" }], ["--no-session", "--thinking", "hello"]);
+    assert.equal(completions[0]!.body.reasoning_effort, "medium");
+  });
+
+  it("--effort and /effort put guidance in the instructions or the next message", async () => {
+    const flag = await run("effort-flag", [{ text: "ok" }], ["--no-session", "--effort", "high", "hello"]);
+    assert.match(systemText(flag.completions[0]!), /- Effort: high\. Work thoroughly/);
+
+    const cmd = await run("effort-cmd", [{ text: "ok" }, { text: "ok2" }, { text: "ok3" }], ["--no-session", "--interactive"], "/effort\n/effort low\nfirst\n/effort high\nsecond\nthird\n/exit\n");
+    assert.equal(cmd.result.code, 0, cmd.result.stderr);
+    assert.match(cmd.result.stderr, /Effort: medium\./);
+    assert.match(cmd.result.stderr, /effort: medium -> low/);
+    assert.match(systemText(cmd.completions[0]!), /- Effort: low\. Work quickly/);
+    assert.match(cmd.completions[1]!.body.prompt as string, /^\[sheyna\] Effort changed to high\./);
+    assert.ok(!(cmd.completions[2]!.body.prompt as string).includes("Effort changed"));
+  });
+
+  it("/models lists the provider's models and switches by number, id or name", async () => {
+    const models = [
+      { id: "fake-large", name: "Large Model" },
+      { id: "fake-small", name: "Small Model" },
+    ];
+    const { result, completions } = await run(
+      "models",
+      [{ text: "a" }, { text: "b" }, { text: "c" }],
+      ["--no-session", "--interactive"],
+      "/models\n/models 2\nfirst\n/models large model\nsecond\n/models nope\n/models 9\n/models Small Model\nthird\n/exit\n",
+      { models },
+    );
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stderr, / 1\. fake-large {2}Large Model {2}\(current\)/);
+    assert.match(result.stderr, / 2\. fake-small {2}Small Model/);
+    assert.match(result.stderr, /Model set to fake-small\./);
+    assert.match(result.stderr, /No model matches "nope"/);
+    assert.match(result.stderr, /No model matches "9"/);
+    assert.equal(completions[0]!.body.model, "fake-small");
+    assert.equal(completions[1]!.body.model, "fake-large");
+    assert.equal(completions[2]!.body.model, "fake-small");
+  });
+
+  it("a conversation started after /new gets the mode in force then, not the startup mode", async () => {
+    const { result, completions } = await run(
+      "new-mode",
+      [{ text: "a" }, { text: "b" }],
+      ["--no-session", "--interactive"],
+      "first\n/mode plan\n/new\nsecond\n/exit\n",
+    );
+    assert.equal(result.code, 0, result.stderr);
+    assert.ok(!(systemText(completions[0]!)).includes("Permission mode"), "the first conversation started in edit mode");
+    assert.match(systemText(completions[1]!), /- Permission mode: plan\./);
+    assert.ok(!systemText(completions[1]!).includes("Permission mode changed"));
+  });
+
+  it("resuming in a different mode tells the model once; resuming in the same mode adds no notice", async () => {
+    const workspace = path.join(tmpRoot, "resume-mode", "ws");
+    const home = path.join(tmpRoot, "resume-mode", "home");
+    await fsp.mkdir(workspace, { recursive: true });
+    const fake = await startFakeChat([{ text: "a" }, { text: "b" }, { text: "c" }, { text: "d" }]);
+    try {
+      const one = await runCli(["--mode", "plan", "first"], workspace, fake, home);
+      assert.equal(one.code, 0, one.stderr);
+      const same = await runCli(["--continue", "--mode", "plan", "second"], workspace, fake, home);
+      assert.equal(same.code, 0, same.stderr);
+      const diff = await runCli(["--continue", "--mode", "auto", "third"], workspace, fake, home);
+      assert.equal(diff.code, 0, diff.stderr);
+      const again = await runCli(["--continue", "--mode", "auto", "fourth"], workspace, fake, home);
+      assert.equal(again.code, 0, again.stderr);
+      const prompts = fake.completions().map((c) => c.body.prompt as string);
+      assert.equal(prompts[1], "second", "same mode: no notice");
+      assert.match(prompts[2]!, /^\[sheyna\] Permission mode changed to auto\./);
+      assert.equal(prompts[3], "fourth", "the notice was delivered once and is remembered");
+    } finally {
+      await fake.close();
+    }
+  });
+});
