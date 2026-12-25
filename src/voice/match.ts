@@ -40,7 +40,7 @@ export interface ResolveResult {
 export interface ResolveOptions {
   /** The language chosen for the session; helps separate Hindi and Marathi. */
   langHint?: Lang;
-  /** Answers to earlier ambiguity questions: phrase key (or lower-case phrase) -> chosen canonical term. */
+  /** Answers to earlier ambiguity questions: phrase key (or lower-case phrase) -> chosen canonical term, or "" to keep the words as said. */
   choices?: Readonly<Record<string, string>>;
 }
 
@@ -413,6 +413,7 @@ export function resolveUtterance(text: string, glossary: Glossary, opts: Resolve
     const top = ranked[0];
     if (top === undefined || top.score < MIN_SCORE) continue;
     const forcedTerm = choices[group.key] ?? choices[group.phrase.toLowerCase()];
+    if (forcedTerm === "") continue;
     if (forcedTerm !== undefined) {
       const picked = ranked.find((c) => c.term === forcedTerm);
       if (picked !== undefined) {

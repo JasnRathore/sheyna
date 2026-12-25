@@ -2861,12 +2861,16 @@ async function runCli(promptParts: string[], opts: CliOptions): Promise<number> 
             `Which repo term did you mean by "${prepared.phrase}"?\n  ${options.join("\n  ")}\nNumber, or 0 to keep my words: `,
             { kind: "main", remember: false },
           );
-          const index = Number((picked ?? "").trim());
-          if (!Number.isInteger(index) || index === 0) {
-            ui.printInfo("Keeping your words; try rephrasing the request.", { force: true });
+          const answer = (picked ?? "").trim();
+          if (answer === "") {
+            ui.printInfo("Cancelled. Nothing was sent.", { force: true });
             return;
           }
-          const candidate = prepared.candidates[index - 1];
+          if (answer === "0") {
+            choices[prepared.key] = "";
+            continue;
+          }
+          const candidate = prepared.candidates[Number(answer) - 1];
           if (candidate === undefined) {
             ui.printWarning("Pick one of the numbers shown.");
             continue;

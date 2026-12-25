@@ -179,6 +179,30 @@ describe("term resolver", () => {
     assert.ok(resolved.utterance.resolved.includes("src/new/login.ts"), resolved.utterance.resolved);
   });
 
+  it("keeps the words as said once the student chooses to, and does not ask again", () => {
+    const first = resolveUtterance("login बदल", glossary, { langHint: "hi-IN" });
+    const choices = withChoice(undefined, first.ambiguous[0]!, "");
+    const kept = resolveUtterance("login बदल", glossary, { langHint: "hi-IN", choices });
+    assert.equal(kept.ambiguous.length, 0);
+    assert.equal(kept.matched.length, 0);
+    assert.equal(kept.utterance.resolved, "login बदल");
+  });
+
+  it("leaves installed tool folders out of the glossary", async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "sheyna-glossary-skills-"));
+    try {
+      for (const file of [".agents/skills/a/header.js", ".claude/skills/b/header.js", "site/header.js"]) {
+        await fsp.mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+        await fsp.writeFile(path.join(dir, file), "export const x = 1;\n");
+      }
+      const terms = (await buildGlossary(dir)).entries.map((e) => e.term);
+      assert.ok(terms.includes("site/header.js"), terms.join());
+      assert.ok(!terms.some((t) => t.startsWith(".agents") || t.startsWith(".claude")), terms.join());
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("prefers an exact file name over a partial word match", () => {
     const result = resolveUtterance("userService.ts बदल", glossary, { langHint: "hi-IN" });
     assert.equal(result.ambiguous.length, 0);

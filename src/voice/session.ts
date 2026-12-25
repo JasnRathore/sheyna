@@ -73,12 +73,17 @@ export interface ConfineResult {
  * lexically and after following symlinks/junctions of the nearest existing
  * ancestor. Throws ToolError when it escapes.
  */
-export async function assertInsideWorkspace(root: string, input: string, tool = "tool"): Promise<ConfineResult> {
+export async function assertInsideWorkspace(
+  root: string,
+  input: string,
+  tool = "tool",
+  opts: { allowRoot?: boolean } = {},
+): Promise<ConfineResult> {
   if (input.length === 0 || input.includes("\0")) throw new ToolError(`${tool}: a file path is required.`);
   const absRoot = path.resolve(root);
   const abs = path.resolve(absRoot, input);
   const rel = path.relative(absRoot, abs);
-  if (rel === "" || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
+  if ((rel === "" && opts.allowRoot !== true) || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
     throw new ToolError(`${tool}: path is outside the project folder: ${input}`);
   }
   let realRoot = absRoot;
@@ -227,10 +232,10 @@ export function enforceVoicePolicy(tools: RuntimeTools, getPolicy: () => VoicePo
           } else if (full === SHELL_TOOL) {
             await policy.checkShell(argString(args, "command"));
           } else if (PATH_TOOLS.has(full)) {
-            await assertInsideWorkspace(policy.root, argString(args, "path") || ".", full);
+            await assertInsideWorkspace(policy.root, argString(args, "path") || ".", full, { allowRoot: true });
           } else if (full === "git.diff" || full === "git.log") {
             const p = argString(args, "path");
-            if (p.length > 0) await assertInsideWorkspace(policy.root, p, full);
+            if (p.length > 0) await assertInsideWorkspace(policy.root, p, full, { allowRoot: true });
           } else if (full.startsWith("web.")) {
             await policy.checkNetwork(full, args);
           }

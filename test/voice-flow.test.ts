@@ -356,6 +356,18 @@ describe("voice policy", () => {
     }
   });
 
+  it("lets read tools use the project root but not writes or parents", async () => {
+    const run = async () => "ok";
+    const p = policy({ approved: true });
+    const wrapped = enforceVoicePolicy({ fs: { listDir: run, grep: run, readFile: run }, git: { diff: run } }, () => p);
+    assert.equal(await wrapped["fs"]!["listDir"]!(), "ok");
+    assert.equal(await wrapped["fs"]!["listDir"]!({ path: "." }), "ok");
+    assert.equal(await wrapped["fs"]!["grep"]!({ pattern: "x" }), "ok");
+    assert.equal(await wrapped["git"]!["diff"]!({ path: "." }), "ok");
+    await assert.rejects(wrapped["fs"]!["listDir"]!({ path: ".." }), /outside the project folder/);
+    await assert.rejects(p.checkWrite("fs.writeFile", { path: "." }), /outside the project folder/);
+  });
+
   it("wraps runtime tools and enforces the live policy", async () => {
     const calls: string[] = [];
     const tools: RuntimeTools = {

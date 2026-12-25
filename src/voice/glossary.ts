@@ -46,6 +46,8 @@ const EXCLUDED_PREFIXES = [
   ".nuxt/",
   "vendor/",
   ".sheyna/",
+  ".agents/",
+  ".claude/",
   "target/",
   ".venv/",
   "venv/",

@@ -41,7 +41,8 @@ type Ambiguity = {
   phrase: string;
   key: string;
   candidates: { term: string; kind: string; path?: string }[];
-  choices: Record<string, string>;
+  /** True when the question interrupted a send, so keeping the words carries on sending. */
+  send: boolean;
 };
 
 type Props = {
@@ -77,6 +78,8 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [ambiguity, setAmbiguity] = useState<Ambiguity | null>(null);
+  // Answers for the current draft: phrase key -> chosen term, or "" to keep the words.
+  const choices = useRef<Record<string, string>>({});
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const startedAt = useRef(0);
@@ -189,6 +192,8 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
       return;
     }
     setText(readDesktopDraft(draftKey));
+    choices.current = {};
+    setAmbiguity(null);
   }, [draftKey]);
   const accept = (choice: { line: string; cursor: number }) => {
     edit(choice.line, choice.cursor);
@@ -210,7 +215,7 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
     };
   }, []);
 
-  const prepareVoice = async (raw: string, choices?: Record<string, string>) => {
+  const prepareVoice = async (raw: string) => {
     setVoiceBusy(true);
     setVoiceError(null);
     try {
@@ -225,14 +230,15 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
       }>("voicePrepare", {
         text: raw,
         lang,
-        ...(choices !== undefined && Object.keys(choices).length > 0 ? { choices } : {}),
+        ...(Object.keys(choices.current).length > 0 ? { choices: choices.current } : {}),
       });
       if (res.status === "ambiguous" && res.phrase !== undefined && res.candidates !== undefined) {
-        setAmbiguity({ text: raw, phrase: res.phrase, key: res.key ?? res.phrase.toLowerCase(), candidates: res.candidates, choices: choices ?? {} });
+        setAmbiguity({ text: raw, phrase: res.phrase, key: res.key ?? res.phrase.toLowerCase(), candidates: res.candidates, send: true });
         return;
       }
       setAmbiguity(null);
       if (res.status === "confirm" && res.id !== undefined && res.intent !== undefined) {
+        choices.current = {};
         edit("");
         if (res.intent.kind === "edit") onVoicePlan({ id: res.id, lang: res.lang ?? lang, intent: res.intent, text: raw });
         else await request("voiceApprove", { id: res.id, choice: "yes" });
@@ -245,10 +251,16 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
   };
 
   const pickCandidate = (term: string) => {
+    if (!ambiguity || !text.trim()) return;
+    choices.current[ambiguity.key] = term;
+    void prepareVoice(text);
+  };
+
+  const keepWords = () => {
     if (!ambiguity) return;
-    const choices = { ...ambiguity.choices, [ambiguity.key]: term };
-    setAmbiguity({ ...ambiguity, choices });
-    void prepareVoice(ambiguity.text, choices);
+    choices.current[ambiguity.key] = "";
+    setAmbiguity(null);
+    if (ambiguity.send && text.trim()) void prepareVoice(text);
   };
 
   const transcribe = async (blob: Blob, durationSeconds: number) => {
@@ -267,13 +279,12 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
         key?: string;
         candidates?: { term: string; kind: string; path?: string }[];
       }>("voiceTranscribe", { audio: btoa(binary), mime: blob.type || "audio/webm", lang, durationSeconds });
+      choices.current = {};
       if (res.transcript) edit(res.transcript);
       // In Auto mode keep detecting each message; only fill in a blank/saved choice.
       if (typeof res.lang === "string" && lang !== "auto") setLang(res.lang);
-      setVoiceOn(true);
-      try { localStorage.setItem("voiceOn", "1"); } catch {}
       if (Array.isArray(res.ambiguous) && res.ambiguous.length > 0 && res.phrase !== undefined && res.candidates !== undefined) {
-        setAmbiguity({ text: res.transcript, phrase: res.phrase, key: res.key ?? res.phrase.toLowerCase(), candidates: res.candidates, choices: {} });
+        setAmbiguity({ text: res.transcript, phrase: res.phrase, key: res.key ?? res.phrase.toLowerCase(), candidates: res.candidates, send: false });
       } else setAmbiguity(null);
     } catch (err) {
       setVoiceError(err instanceof Error ? err.message : String(err));
@@ -479,49 +490,25 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
           </div>
         )}
         {voiceError !== null && <div className="text-destructive px-2 pt-1 pb-1 text-xs whitespace-pre-wrap">{voiceError}</div>}
-        {ambiguity !== null && (
+        {voiceOn && ambiguity !== null && (
           <div className="bg-muted/40 mx-2 mb-1 rounded-lg border p-2 text-xs">
             <div className="mb-1.5">Which repo term did you mean by “{ambiguity.phrase}”?</div>
             <div className="flex flex-wrap gap-1.5">
               {ambiguity.candidates.map((candidate) => (
-                <Button key={candidate.term} size="sm" variant="outline" className="h-7 font-mono text-xs" onClick={() => pickCandidate(candidate.term)}>
+                <Button key={candidate.term} size="sm" variant="outline" className="h-7 font-mono text-xs" disabled={voiceBusy} onClick={() => pickCandidate(candidate.term)}>
                   {candidate.term}
                 </Button>
               ))}
-              <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setAmbiguity(null)}>Keep my words</Button>
+              <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={voiceBusy} onClick={keepWords}>Keep my words</Button>
             </div>
           </div>
         )}
         <Textarea onPaste={onPaste} ref={input} rows={1} value={text} placeholder={state.busy ? "Add a follow-up. It runs after this task." : voiceOn ? "Speak or type in Hindi, Marathi, English or Hinglish, then confirm the plan" : "Describe a task, or type / for commands, @ for files"} aria-label="Message"
           className="max-h-52 min-h-10 resize-none border-0 bg-transparent px-2 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
           onChange={(e) => edit(e.target.value, e.target.selectionStart)} onSelect={(e) => setCaret(e.currentTarget.selectionStart)} onKeyDown={onKeyDown} />
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button variant="ghost" size="icon" className="text-muted-foreground size-7" title="Attach files" aria-label="Attach files"
             onClick={() => void pickFiles()}><Paperclip /></Button>
-          <Select value={lang} onValueChange={(value) => { setLang(value); void request("saveVoiceSettings", { lang: value }).catch(() => {}); }}>
-            <SelectTrigger size="sm" aria-label="Voice language" title="Voice language (Auto detects Hindi, Marathi or English for each message)" className="text-muted-foreground h-7 border-0 bg-transparent text-xs shadow-none dark:bg-transparent">
-              <span>{lang === "auto" ? "Auto" : lang === "mr-IN" ? "मराठी" : lang === "hi-IN" ? "हिन्दी" : "English"}</span>
-            </SelectTrigger>
-            <SelectContent position="popper" side="top">
-              <SelectItem value="auto">Auto</SelectItem>
-              <SelectItem value="hi-IN">हिन्दी</SelectItem>
-              <SelectItem value="mr-IN">मराठी</SelectItem>
-              <SelectItem value="en-IN">English</SelectItem>
-            </SelectContent>
-          </Select>
-          <Button variant={voiceOn ? "secondary" : "ghost"} size="sm" className={cn("text-muted-foreground h-7 gap-1 px-2 text-xs", voiceOn && "text-foreground")}
-            title="Learn mode: speak or type, confirm the plan, then get an explanation and teach mode" aria-label="Toggle learn mode" aria-pressed={voiceOn}
-            onClick={() => { const next = !voiceOn; setVoiceOn(next); try { localStorage.setItem("voiceOn", next ? "1" : "0"); } catch {} }}>
-            <GraduationCap className="size-3.5" />Learn
-          </Button>
-          <Button variant={recording ? "default" : "ghost"} size="icon" className={cn("text-muted-foreground size-7", recording && "text-primary-foreground")}
-            title={recording ? "Release to transcribe" : "Hold to talk"} aria-label="Hold to talk" disabled={transcribing || voiceBusy}
-            onPointerDown={(e) => { e.preventDefault(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch {} void startRecording(); }}
-            onPointerUp={() => stopRecording()}
-            onPointerCancel={() => stopRecording()}
-            onLostPointerCapture={() => { if (recording) stopRecording(); }}>
-            {transcribing ? <LoaderCircle className="animate-spin" /> : <Mic />}
-          </Button>
           {/* Stepping never lands on Auto, which skips approvals. */}
           <Stepper ids={Object.keys(MODES).filter((id) => id !== "auto")} value={state.mode} onChange={setMode}>
           <Select value={state.mode} onValueChange={setMode}>
@@ -553,16 +540,42 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
               </SelectContent>
             </Select>
           </Stepper>
-          <span className="flex-1" />
-          {state.queued > 0 && <Badge variant="secondary">{state.queued} queued</Badge>}
-          <Button size="icon" className="size-8 rounded-full" title={stop ? "Stop (Esc)" : "Send (Enter)"} disabled={!stop && (empty || held)}
-            onClick={() => (stop ? send({ type: "interrupt" }) : submit())}>
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.span key={String(stop)} initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.5, opacity: 0 }} transition={{ duration: 0.1 }}>
-                {stop ? <Square className="size-3 fill-current" /> : <ArrowUp />}
-              </motion.span>
-            </AnimatePresence>
-          </Button>
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            {state.queued > 0 && <Badge variant="secondary">{state.queued} queued</Badge>}
+            <Button variant={voiceOn ? "secondary" : "ghost"} size="sm" className={cn("text-muted-foreground h-7 gap-1 px-2 text-xs", voiceOn && "text-foreground")}
+              title="Learn mode: speak or type, confirm the plan, then get an explanation and teach mode" aria-label="Toggle learn mode" aria-pressed={voiceOn}
+              onClick={() => { const next = !voiceOn; setVoiceOn(next); try { localStorage.setItem("voiceOn", next ? "1" : "0"); } catch {} }}>
+              <GraduationCap className="size-3.5" />Learn
+            </Button>
+            <span className="bg-border mx-0.5 h-4 w-px" aria-hidden />
+            <Select value={lang} onValueChange={(value) => { setLang(value); void request("saveVoiceSettings", { lang: value }).catch(() => {}); }}>
+              <SelectTrigger size="sm" aria-label="Voice language" title="Voice language (Auto detects Hindi, Marathi or English for each message)" className="text-muted-foreground h-7 border-0 bg-transparent text-xs shadow-none dark:bg-transparent">
+                <span>{lang === "auto" ? "Auto" : lang === "mr-IN" ? "मराठी" : lang === "hi-IN" ? "हिन्दी" : "English"}</span>
+              </SelectTrigger>
+              <SelectContent position="popper" side="top">
+                <SelectItem value="auto">Auto</SelectItem>
+                <SelectItem value="hi-IN">हिन्दी</SelectItem>
+                <SelectItem value="mr-IN">मराठी</SelectItem>
+                <SelectItem value="en-IN">English</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button variant={recording ? "default" : "secondary"} size="icon" className="size-8 rounded-full"
+              title={recording ? "Release to transcribe" : "Hold to talk"} aria-label="Hold to talk" disabled={transcribing || voiceBusy}
+              onPointerDown={(e) => { e.preventDefault(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch {} void startRecording(); }}
+              onPointerUp={() => stopRecording()}
+              onPointerCancel={() => stopRecording()}
+              onLostPointerCapture={() => { if (recording) stopRecording(); }}>
+              {transcribing ? <LoaderCircle className="animate-spin" /> : <Mic />}
+            </Button>
+            <Button size="icon" className="size-8 rounded-full" title={stop ? "Stop (Esc)" : "Send (Enter)"} disabled={!stop && (empty || held)}
+              onClick={() => (stop ? send({ type: "interrupt" }) : submit())}>
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.span key={String(stop)} initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.5, opacity: 0 }} transition={{ duration: 0.1 }}>
+                  {stop ? <Square className="size-3 fill-current" /> : <ArrowUp />}
+                </motion.span>
+              </AnimatePresence>
+            </Button>
+          </div>
         </div>
       </div>
     </div>
