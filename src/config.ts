@@ -3,6 +3,8 @@ import { envVar, isHermeticTest, isLoopbackUrl } from "./env.js";
 import { promises as fsp } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { Lang, ModelProfile } from "./voice/types.js";
+import { isLang } from "./voice/types.js";
 import {
   OPENAI_BASE_URL,
   PROVIDER_PRESETS,
@@ -31,6 +33,18 @@ export interface ModelSelection {
   model: string;
 }
 
+/** Voice harness settings shared by the desktop app and TUI. */
+export interface VoiceSettings {
+  /** Language the student picked for the voice session (hi-IN, mr-IN or en-IN). */
+  lang?: Lang;
+  /** Per-model input routing, keyed by "provider/model". Missing entries use the provider default. */
+  routes?: Record<string, ModelProfile["input"]>;
+  /** Teach-mode level; beginner unless changed. */
+  teachLevel?: "beginner" | "intermediate";
+}
+
+export const VOICE_ROUTE_KEY_RE = /^[^/]+\/.+$/;
+
 export interface StoredConfig {
   /** Named provider connections: name to profile. */
   providers?: Record<string, ProviderProfile>;
@@ -42,6 +56,8 @@ export interface StoredConfig {
   updateUrl?: string;
   /** Settling and session list behavior. */
   sessionSettings?: SessionSettings;
+  /** Voice harness language and routing preferences. */
+  voice?: VoiceSettings;
 }
 
 export const PROFILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/;
@@ -714,7 +730,28 @@ function parseStoredObject(obj: Record<string, unknown>): StoredConfig | null {
   if (updateUrl !== undefined) out.updateUrl = updateUrl;
   const sessionSettings = parseSessionSettings(obj["sessionSettings"]);
   if (sessionSettings !== null) out.sessionSettings = sessionSettings;
-  return out.providers !== undefined || out.updateUrl !== undefined || out.sessionSettings !== undefined ? out : null;
+  const voice = parseVoiceSettings(obj["voice"]);
+  if (voice !== null) out.voice = voice;
+  return out.providers !== undefined || out.updateUrl !== undefined || out.sessionSettings !== undefined || out.voice !== undefined
+    ? out
+    : null;
+}
+
+function parseVoiceSettings(raw: unknown): VoiceSettings | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const out: VoiceSettings = {};
+  if (isLang(o["lang"])) out.lang = o["lang"];
+  if (o["teachLevel"] === "beginner" || o["teachLevel"] === "intermediate") out.teachLevel = o["teachLevel"];
+  const routesRaw = o["routes"];
+  if (routesRaw !== null && typeof routesRaw === "object" && !Array.isArray(routesRaw)) {
+    const routes: Record<string, ModelProfile["input"]> = {};
+    for (const [key, value] of Object.entries(routesRaw as Record<string, unknown>)) {
+      if (VOICE_ROUTE_KEY_RE.test(key) && (value === "native" || value === "english")) routes[key] = value;
+    }
+    if (Object.keys(routes).length > 0) out.routes = routes;
+  }
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 function parseSessionSettings(raw: unknown): SessionSettings | null {
@@ -1000,6 +1037,24 @@ export async function saveDefaultModel(paths: ConfigPaths, selection: ModelSelec
     if (selection !== null) delete raw["activeProvider"];
     await writeRawConfig(paths, raw);
   });
+}
+
+/** Load voice harness settings; defaults to no language hint, no route overrides and beginner level. */
+export async function loadVoiceSettings(paths: ConfigPaths): Promise<VoiceSettings> {
+  const config = await loadConfig(paths);
+  return config?.voice ?? {};
+}
+
+/** Replace the saved voice harness settings. */
+export async function saveVoiceSettings(paths: ConfigPaths, settings: VoiceSettings): Promise<VoiceSettings> {
+  const clean = parseVoiceSettings(settings) ?? {};
+  await withConfigLock(paths, async () => {
+    const raw = await readRawConfig(paths);
+    if (Object.keys(clean).length === 0) delete raw["voice"];
+    else raw["voice"] = clean;
+    await writeRawConfig(paths, raw);
+  });
+  return clean;
 }
 
 /** Add or replace a key on a saved profile, returning the updated profile. */

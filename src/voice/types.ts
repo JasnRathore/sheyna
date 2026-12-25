@@ -12,6 +12,11 @@ export function isLang(value: unknown): value is Lang {
   return value === "hi-IN" || value === "mr-IN" || value === "en-IN";
 }
 
+/** English name of a supported language, for prompts. */
+export function languageName(lang: Lang): string {
+  return lang === "hi-IN" ? "Hindi" : lang === "mr-IN" ? "Marathi" : "English";
+}
+
 /** A student's utterance after the term resolver ran over it. */
 export interface Utterance {
   /** What was said or typed, untouched. */
