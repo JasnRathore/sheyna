@@ -128,6 +128,61 @@ async function pairWithCode(code: string): Promise<boolean> {
   }
 }
 
+interface SheynaNativeBridge {
+  scanQr?: () => void;
+  handleScannedPairing?: (raw: string) => void;
+}
+
+declare global {
+  interface Window {
+    SheynaNative?: SheynaNativeBridge;
+    sheynaScanResult?: (text: string) => void;
+  }
+}
+
+async function pairFromScan(text: string): Promise<void> {
+  const raw = text.trim();
+  if (raw.length === 0) return;
+  let code = "";
+  if (/^https?:\/\//i.test(raw)) {
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      $("pair-message").textContent = "That QR code is not a valid pairing link.";
+      return;
+    }
+    if (url.protocol !== "https:") {
+      $("pair-message").textContent = "Use the https:// Tailscale pairing link from sheyna remote on.";
+      return;
+    }
+    if (url.origin !== location.origin) {
+      if (window.SheynaNative?.handleScannedPairing) {
+        window.SheynaNative.handleScannedPairing(raw);
+      } else {
+        $("pair-message").textContent = "That QR code is for a different sheyna server.";
+      }
+      return;
+    }
+    code = url.searchParams.get("pair") ?? "";
+    if (code.length === 0) {
+      location.href = raw;
+      return;
+    }
+  } else if (/^[A-Za-z0-9]{4}-[A-Za-z0-9]{4}$/.test(raw)) {
+    code = raw.toUpperCase();
+  } else {
+    $("pair-message").textContent = "That QR code is not a sheyna pairing link.";
+    return;
+  }
+  ($("pair-code") as HTMLInputElement).value = code;
+  if (await pairWithCode(code)) {
+    const next = location.pathname;
+    history.replaceState(null, "", next);
+    await startApp();
+  }
+}
+
 async function boot(): Promise<void> {
   const query = new URLSearchParams(location.search);
   const pairCode = query.get("pair") ?? "";
@@ -1129,6 +1184,14 @@ function bindEvents(): void {
       }
     })();
   });
+  window.sheynaScanResult = (text: string) => {
+    void pairFromScan(text);
+  };
+  if (window.SheynaNative?.scanQr) {
+    const scan = $("pair-scan-btn");
+    scan.classList.remove("hidden");
+    scan.addEventListener("click", () => window.SheynaNative?.scanQr?.());
+  }
 
   $("composer").addEventListener("submit", (event) => {
     event.preventDefault();

@@ -60,6 +60,7 @@ type RemotePairing = {
   expiresAt: string;
   url?: string | null;
   pairingUrl?: string;
+  qr?: string | null;
 };
 
 type ImportResult = {
@@ -378,12 +379,14 @@ export function SettingsView({
         url?: string | null;
         pairing?: { code: string; expiresAt: string };
         pairingUrl?: string;
+        qr?: string | null;
       };
       if (result.pairing !== undefined) {
         setRemotePairing({
           ...result.pairing,
           url: result.url ?? null,
           ...(result.pairingUrl !== undefined ? { pairingUrl: result.pairingUrl } : {}),
+          ...(typeof result.qr === "string" ? { qr: result.qr } : {}),
         });
       }
       await loadRemote();
@@ -419,12 +422,14 @@ export function SettingsView({
         pairing?: { code: string; expiresAt: string };
         url?: string | null;
         pairingUrl?: string;
+        qr?: string | null;
       };
       if (result.pairing !== undefined) {
         setRemotePairing({
           ...result.pairing,
           url: result.url ?? remoteStatus?.url ?? null,
           ...(result.pairingUrl !== undefined ? { pairingUrl: result.pairingUrl } : {}),
+          ...(typeof result.qr === "string" ? { qr: result.qr } : {}),
         });
       }
       setRemoteNotice({ level: "ok", text: "New pairing code created." });
@@ -1555,11 +1560,16 @@ export function SettingsView({
                             ) : undefined
                           }
                         />
+                        {remotePairing.qr && (
+                          <div className="flex justify-center px-1 pt-2">
+                            <pre className="remote-qr" aria-label="Pairing QR code">{remotePairing.qr}</pre>
+                          </div>
+                        )}
                         {remotePairing.pairingUrl && (
                           <p className="text-muted-foreground px-1 font-mono text-xs break-all">{remotePairing.pairingUrl}</p>
                         )}
                         <p className="text-muted-foreground px-1 text-xs">
-                          Open the URL on Android (sheyna app or Chrome) or on a desktop browser and enter this code once. Each device gets the right interface automatically.
+                          Scan this QR in the Android app to pair in one step, or open the URL on any device and enter this code once. Each device gets the right interface automatically.
                         </p>
                       </>
                     ) : (

@@ -59,6 +59,29 @@ function tailscaleSummary(status: TailscaleStatus): string {
   return `${status.backendState}${status.error ? " (" + status.error.split("\n")[0] + ")" : ""}`;
 }
 
+export async function renderQr(link: string): Promise<string | null> {
+  try {
+    const mod = (await import("qrcode-terminal")) as unknown as {
+      default?: { generate: (text: string, opts: { small: boolean }, cb: (q: string) => void) => void };
+      generate?: (text: string, opts: { small: boolean }, cb: (q: string) => void) => void;
+    };
+    const container = mod.default ?? mod;
+    if (typeof container.generate !== "function") return null;
+    return await new Promise<string | null>((resolve) => {
+      let settled = false;
+      container.generate!(link, { small: true }, (qr) => {
+        settled = true;
+        resolve(qr);
+      });
+      setTimeout(() => {
+        if (!settled) resolve(null);
+      }, 500);
+    });
+  } catch {
+    return null;
+  }
+}
+
 async function printPairing(
   write: (line: string) => void,
   code: string,
@@ -74,25 +97,9 @@ async function printPairing(
     write(`Open on Android or a desktop browser (with Tailscale connected): ${baseUrl}`);
     if (link !== null) write(`Pairing link: ${link}`);
   }
-  try {
-    if (link !== null) {
-      const mod = (await import("qrcode-terminal")) as unknown as {
-        default?: { generate: (text: string, opts: { small: boolean }, cb: (q: string) => void) => void };
-        generate?: (text: string, opts: { small: boolean }, cb: (q: string) => void) => void;
-      };
-      const generate = mod.default?.generate ?? mod.generate;
-      if (generate !== undefined) {
-        await new Promise<void>((resolve) => {
-          generate(link, { small: true }, (qr) => {
-            write(qr);
-            resolve();
-          });
-          setTimeout(resolve, 200);
-        });
-      }
-    }
-  } catch {
-    /* QR output is optional */
+  if (link !== null) {
+    const qr = await renderQr(link);
+    if (qr !== null) write(qr);
   }
 }
 
@@ -163,6 +170,8 @@ export async function runRemoteCommand(options: RemoteCommandOptions): Promise<n
       const issued = await daemonRemotePair(info);
       const url = tailscale.url(status.httpsPort, ts);
       if (json) {
+        const pairingUrl = url !== null ? `${url}/?pair=${encodeURIComponent(issued.code)}` : null;
+        const qr = pairingUrl !== null ? await renderQr(pairingUrl) : null;
         write(
           JSON.stringify({
             enabled: true,
@@ -170,7 +179,8 @@ export async function runRemoteCommand(options: RemoteCommandOptions): Promise<n
             port: status.port,
             httpsPort: status.httpsPort,
             pairing: issued,
-            ...(url !== null ? { pairingUrl: `${url}/?pair=${encodeURIComponent(issued.code)}` } : {}),
+            ...(pairingUrl !== null ? { pairingUrl } : {}),
+            ...(qr !== null ? { qr } : {}),
           }),
         );
         return 0;
@@ -233,7 +243,16 @@ export async function runRemoteCommand(options: RemoteCommandOptions): Promise<n
       const ts = await tailscale.status();
       const url = tailscale.url(status.httpsPort, ts);
       if (json) {
-        write(JSON.stringify({ pairing: issued, url, ...(url !== null ? { pairingUrl: `${url}/?pair=${encodeURIComponent(issued.code)}` } : {}) }));
+        const pairingUrl = url !== null ? `${url}/?pair=${encodeURIComponent(issued.code)}` : null;
+        const qr = pairingUrl !== null ? await renderQr(pairingUrl) : null;
+        write(
+          JSON.stringify({
+            pairing: issued,
+            url,
+            ...(pairingUrl !== null ? { pairingUrl } : {}),
+            ...(qr !== null ? { qr } : {}),
+          }),
+        );
         return 0;
       }
       await printPairing(write, issued.code, issued.expiresAt, url, json);

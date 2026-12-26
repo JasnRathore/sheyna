@@ -15,6 +15,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
@@ -27,11 +28,16 @@ import android.window.OnBackInvokedDispatcher;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     private static final String PREFS = "sheyna";
     private static final String KEY_SERVER = "server_url";
     private static final int REQ_AUDIO = 41;
+    private static final int REQ_SCAN_SETUP = 42;
+    private static final int REQ_SCAN_WEB = 43;
 
     private SharedPreferences prefs;
     private WebView webView;
@@ -65,10 +71,14 @@ public class MainActivity extends Activity {
         errorMessage = findViewById(R.id.error_message);
 
         Button connect = findViewById(R.id.connect_button);
+        Button scan = findViewById(R.id.scan_button);
+        Button errorScan = findViewById(R.id.error_scan_button);
         Button retry = findViewById(R.id.retry_button);
         Button changeServer = findViewById(R.id.change_server_button);
 
         connect.setOnClickListener(v -> connectFromSetup());
+        scan.setOnClickListener(v -> startActivityForResult(new Intent(this, ScanActivity.class), REQ_SCAN_SETUP));
+        errorScan.setOnClickListener(v -> startActivityForResult(new Intent(this, ScanActivity.class), REQ_SCAN_SETUP));
         retry.setOnClickListener(v -> loadSavedServer());
         changeServer.setOnClickListener(v -> showSetup());
         codeInput.setOnEditorActionListener((v, actionId, event) -> {
@@ -107,6 +117,7 @@ public class MainActivity extends Activity {
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(webView, true);
+        webView.addJavascriptInterface(new NativeBridge(), "SheynaNative");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -198,6 +209,80 @@ public class MainActivity extends Activity {
         } catch (IllegalArgumentException err) {
             setupStatus.setText(err.getMessage());
         }
+    }
+
+    private final class NativeBridge {
+        @JavascriptInterface
+        public void scanQr() {
+            runOnUiThread(() -> {
+                if (webView != null && webView.getVisibility() == View.VISIBLE) {
+                    startActivityForResult(new Intent(MainActivity.this, ScanActivity.class), REQ_SCAN_WEB);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void handleScannedPairing(String raw) {
+            runOnUiThread(() -> applyScannedQr(raw));
+        }
+    }
+
+    private void scanError(String message) {
+        setupStatus.setText(message);
+        if (setupView.getVisibility() != View.VISIBLE) {
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void applyScannedQr(String text) {
+        String raw = text == null ? "" : text.trim();
+        if (raw.isEmpty()) return;
+        String lower = raw.toLowerCase();
+        if (lower.startsWith("http://") || lower.startsWith("https://")) {
+            Uri uri = Uri.parse(raw);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+            String host = uri.getHost();
+            if (!scheme.equals("https") || host == null || host.isEmpty()) {
+                scanError("Use the https:// Tailscale pairing link from sheyna remote on.");
+                return;
+            }
+            int port = uri.getPort();
+            String base = "https://" + host + (port > 0 ? ":" + port : "");
+            String code = uri.getQueryParameter("pair");
+            serverInput.setText(base);
+            codeInput.setText(code == null ? "" : code);
+            connectFromSetup();
+            return;
+        }
+        if (raw.matches("[A-Za-z0-9]{4}-[A-Za-z0-9]{4}")) {
+            codeInput.setText(raw.toUpperCase());
+            String server = serverInput.getText().toString().trim();
+            if (!server.isEmpty()) {
+                connectFromSetup();
+            } else {
+                scanError("Enter the sheyna URL first, or scan the full pairing QR code.");
+            }
+            return;
+        }
+        scanError("That QR code is not a sheyna pairing link.");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if ((requestCode != REQ_SCAN_SETUP && requestCode != REQ_SCAN_WEB) || resultCode != RESULT_OK || data == null) return;
+        String qr = data.getStringExtra(ScanActivity.EXTRA_QR);
+        if (qr == null || qr.trim().isEmpty()) return;
+        if (requestCode == REQ_SCAN_WEB) {
+            if (webView != null) {
+                String quoted = JSONObject.quote(qr);
+                webView.evaluateJavascript(
+                    "(function(){if(window.sheynaScanResult){window.sheynaScanResult(" + quoted + ");return 'ok';}return 'none';})()",
+                    null);
+            }
+            return;
+        }
+        applyScannedQr(qr);
     }
 
     private void loadSavedServer() {

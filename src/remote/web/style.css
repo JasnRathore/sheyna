@@ -127,6 +127,7 @@ svg { flex-shrink: 0; }
   outline: none;
 }
 .pair-code:focus { border-color: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 25%, transparent); }
+.pair-scan { width: 100%; margin-top: 2px; }
 
 /* Shell */
 .screen {

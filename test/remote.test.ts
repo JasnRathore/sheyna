@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import { getConfigPaths } from "../src/config.js";
 import { readDaemonInfo, type DaemonInfo } from "../src/daemon.js";
-import { runRemoteCommand } from "../src/remote/cli.js";
+import { renderQr, runRemoteCommand } from "../src/remote/cli.js";
 import {
   addRemoteDevice,
   loadRemoteState,
@@ -70,6 +70,13 @@ describe("remote state and pairing", () => {
     assert.equal(parsed.port, 43110);
     assert.equal(parsed.httpsPort, 443);
     assert.deepEqual(parsed.devices, []);
+  });
+
+  it("renders terminal QR codes for pairing links", async () => {
+    const qr = await renderQr("https://pc.tail.ts.net/?pair=ABCD-EFGH");
+    assert.ok(qr !== null);
+    assert.match(qr, /[▄▀█ ]/);
+    assert.ok(qr.split("\n").length > 8);
   });
 });
 
@@ -151,7 +158,9 @@ describe("daemon remote access over loopback", () => {
       assert.equal(html.status, 200);
       assert.match(html.headers.get("content-type") ?? "", /text\/html/);
       assert.match(html.headers.get("content-security-policy") ?? "", /default-src 'self'/);
-      assert.match(await html.text(), /Pair with sheyna/);
+      const htmlText = await html.text();
+      assert.match(htmlText, /Pair with sheyna/);
+      assert.match(htmlText, /id="pair-scan-btn"/);
 
       // Desktop UA on the same URL gets the full desktop web UI.
       const rootDesktop = await fetch(`http://127.0.0.1:${port}/`, {

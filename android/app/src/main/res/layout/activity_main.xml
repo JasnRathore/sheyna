@@ -41,7 +41,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:gravity="center"
-            android:text="Enter the Tailscale URL of your computer. Run `sheyna remote on` there for the URL and pairing code."
+            android:text="Scan the QR code from `sheyna remote on`, or enter the Tailscale URL and pairing code manually."
             android:textColor="#9a9a9a"
             android:textSize="14sp" />
 
@@ -88,6 +88,17 @@
             android:textColor="#161616"
             android:textSize="16sp"
             android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/scan_button"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_button_secondary"
+            android:text="Scan QR code"
+            android:textAllCaps="false"
+            android:textColor="#fafafa"
+            android:textSize="16sp" />
 
         <TextView
             android:id="@+id/setup_status"
@@ -147,6 +158,17 @@
             android:textColor="#161616"
             android:textSize="16sp"
             android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/error_scan_button"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_button_secondary"
+            android:text="Scan new QR code"
+            android:textAllCaps="false"
+            android:textColor="#fafafa"
+            android:textSize="16sp" />
 
         <Button
             android:id="@+id/change_server_button"
