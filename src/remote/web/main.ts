@@ -1,3 +1,4 @@
+import { VoiceInput, micHint, type MicState } from "./voice-input.js";
 import {
   escapeHtml,
   initialUi,
@@ -40,12 +41,10 @@ let autoOpenedDrawer = false;
 let runningSessions: RunningSession[] = [];
 
 // Composer/voice local state
-let recorder: MediaRecorder | null = null;
-let recording = false;
-let micHeld = false;
-let openingMic = false;
-let recordingStarted = 0;
-let recordingTimer: ReturnType<typeof setTimeout> | null = null;
+const voiceInput = new VoiceInput();
+let micState: MicState = "idle";
+let handsFree = localStorage.getItem("handsFreeMic") === "1";
+let voiceSession = 0;
 let ambiguity: { phrase: string; candidates: Array<{ term: string; kind: string; path?: string }> } | null = null;
 let voiceError = "";
 let transcribing = false;
@@ -258,7 +257,9 @@ function stopSpeaking(): void {
 
 function stopForSessionChange(): void {
   stopSpeaking();
-  if (recorder !== null) stopRecording();
+  voiceSession++;
+  voiceInput.stop(true);
+  micState = "idle";
 }
 
 async function openSession(request: { sessionId?: string; cwd?: string; resume?: string; continue?: boolean }): Promise<void> {
@@ -696,7 +697,10 @@ function render(): void {
   const hasText = ($("input") as HTMLTextAreaElement).value.trim().length > 0;
   stopBtn.classList.toggle("hidden", !ui.busy || hasText);
   sendBtn.classList.toggle("hidden", ui.busy && !hasText);
+  const recording = micState !== "idle";
   $("mic-btn").classList.toggle("recording", recording);
+  $("mic-btn").setAttribute("aria-label", recording ? "Stop listening" : handsFree ? "Tap to talk" : "Hold to talk");
+  $("mic-btn").classList.toggle("hands-free", handsFree);
   ($("mic-btn") as HTMLButtonElement).disabled = transcribing;
   $("composer-status").textContent = ui.queued > 0 ? `${ui.queued} queued` : "";
 }
@@ -809,8 +813,9 @@ function renderVoiceStatus(): void {
       ambiguity.candidates.map((c) => `<button class="btn small" data-action="term" data-term="${escapeHtml(c.term)}">${escapeHtml(c.term)}</button>`).join("") +
       `<button class="btn small ghost" data-action="keep-words">Keep my words</button>`;
   }
+  const recording = micState !== "idle";
   const status = $("voice-status");
-  const text = transcribing ? "Transcribing…" : recording ? "Listening… release to transcribe (up to 30 s)" : voiceError;
+  const text = transcribing ? "Transcribing…" : recording ? micHint(micState, handsFree) : voiceError;
   status.textContent = text;
   status.classList.toggle("hidden", text.length === 0);
   status.classList.toggle("error", !recording && !transcribing && voiceError.length > 0);
@@ -949,7 +954,8 @@ function openModelSheet(): void {
 function openLanguageSheet(): void {
   const options = ["auto", "hi-IN", "mr-IN", "en-IN"];
   openSheet(
-    "Voice language",
+    "Voice input",
+    `<button class="sheet-item" data-action="toggle-hands-free" aria-pressed="${handsFree}" ${micState !== "idle" || transcribing ? "disabled" : ""}><strong>Hands-free · ${handsFree ? "On" : "Off"}</strong><span>Tap the mic once. Pause for 1.5 seconds to finish.</span></button>` +
     options
       .map(
         (id) =>
@@ -1045,79 +1051,24 @@ function resizeInput(): void {
   input.style.height = Math.min(160, input.scrollHeight) + "px";
 }
 
-async function openMicrophone(): Promise<MediaStream> {
-  try {
-    return await navigator.mediaDevices.getUserMedia({ audio: true });
-  } catch (err) {
-    if (!micHeld || !(err instanceof DOMException) || err.name !== "NotReadableError") throw err;
-    // Some Android audio routes fail to initialize WebRTC voice processing.
-    return navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-    });
-  }
-}
-
 function startRecording(): void {
-  if (recording || openingMic || transcribing) return;
-  openingMic = true;
+  if (transcribing || micState !== "idle") return;
+  stopSpeaking();
   voiceError = "";
   const inputLang = voiceSettings.lang === "hi-IN" || voiceSettings.lang === "mr-IN" || voiceSettings.lang === "en-IN" ? voiceSettings.lang : "auto";
-  void (async () => {
-    let stream: MediaStream | undefined;
-    try {
-      stream = await openMicrophone();
-      // A first-use permission dialog cancels the pointer press; do not start a ghost recording.
-      if (!micHeld) {
-        for (const track of stream.getTracks()) track.stop();
-        return;
-      }
-      const rec = new MediaRecorder(stream);
-      const recordingChunks: Blob[] = [];
-      rec.ondataavailable = (event) => {
-        if (event.data.size > 0) recordingChunks.push(event.data);
-      };
-      rec.onstop = () => {
-        const seconds = Math.max(0.1, (Date.now() - recordingStarted) / 1000);
-        for (const track of rec.stream.getTracks()) track.stop();
-        recorder = null;
-        recording = false;
-        const blob = new Blob(recordingChunks, { type: rec.mimeType || "audio/webm" });
-        if (blob.size === 0) {
-          voiceError = "No audio was recorded. Hold the button and speak, then try again.";
-          render();
-          return;
-        }
-        void transcribeBlob(blob, seconds, inputLang);
-      };
-      rec.start();
-      recorder = rec;
-      recordingStarted = Date.now();
-      recording = true;
-      render();
-      recordingTimer = setTimeout(() => stopRecording(), 30_000);
-    } catch (err) {
-      for (const track of stream?.getTracks() ?? []) track.stop();
-      recorder = null;
-      recording = false;
-      voiceError = err instanceof DOMException && err.name === "NotReadableError"
-        ? "Check Android mic access and close other apps using the microphone, then hold to retry."
-        : "Microphone unavailable: " + (err instanceof Error ? err.message : String(err)) + ". You can still type.";
-      render();
-    } finally {
-      openingMic = false;
-    }
-  })();
+  const session = voiceSession;
+  void voiceInput.start(handsFree, (state) => {
+    micState = state;
+    render();
+  }, (blob, seconds) => {
+    void transcribeBlob(blob, seconds, inputLang, session);
+  }, (message) => {
+    voiceError = message;
+    render();
+  });
 }
 
-function stopRecording(): void {
-  if (recordingTimer !== null) {
-    clearTimeout(recordingTimer);
-    recordingTimer = null;
-  }
-  if (recorder !== null && recorder.state !== "inactive") recorder.stop();
-}
-
-async function transcribeBlob(blob: Blob, seconds: number, inputLang: string): Promise<void> {
+async function transcribeBlob(blob: Blob, seconds: number, inputLang: string, session: number): Promise<void> {
   transcribing = true;
   render();
   try {
@@ -1131,6 +1082,7 @@ async function transcribeBlob(blob: Blob, seconds: number, inputLang: string): P
       phrase?: string;
       candidates?: Array<{ term: string; kind: string; path?: string }>;
     }>("voiceTranscribe", { audio: btoa(binary), mime: blob.type || "audio/webm", lang: inputLang, durationSeconds: seconds });
+    if (session !== voiceSession) return;
     const input = $("input") as HTMLTextAreaElement;
     if (typeof res.transcript === "string") {
       input.value = res.transcript;
@@ -1254,28 +1206,26 @@ function bindEvents(): void {
   $("model-btn").addEventListener("click", openModelSheet);
 
   const mic = $("mic-btn");
+  window.addEventListener("sheyna-mic-cancel", () => voiceInput.stop(true));
+  mic.addEventListener("click", () => {
+    if (!handsFree) return;
+    if (micState === "idle") startRecording();
+    else voiceInput.stop();
+  });
   mic.addEventListener("pointerdown", (event) => {
+    if (handsFree || event.button !== 0 || !event.isPrimary) return;
     event.preventDefault();
     try {
       mic.setPointerCapture(event.pointerId);
     } catch {
       /* optional */
     }
-    micHeld = true;
     startRecording();
   });
-  mic.addEventListener("pointerup", () => {
-    micHeld = false;
-    stopRecording();
-  });
-  mic.addEventListener("pointercancel", () => {
-    micHeld = false;
-    stopRecording();
-  });
-  mic.addEventListener("pointerleave", () => {
-    micHeld = false;
-    if (recording) stopRecording();
-  });
+  const release = () => { if (!handsFree) voiceInput.stop(); };
+  mic.addEventListener("pointerup", release);
+  mic.addEventListener("pointercancel", release);
+  mic.addEventListener("lostpointercapture", release);
   mic.addEventListener("contextmenu", (event) => event.preventDefault());
 
   $("timeline").addEventListener("click", (event) => {
@@ -1400,6 +1350,11 @@ function bindEvents(): void {
       const model = target.dataset.model;
       closeSheet();
       sendInput({ type: "submit", text: `/model ${provider}/${model}`, silent: true });
+    } else if (action === "toggle-hands-free") {
+      handsFree = !handsFree;
+      localStorage.setItem("handsFreeMic", handsFree ? "1" : "0");
+      closeSheet();
+      render();
     } else if (action === "set-lang" && target.dataset.lang) {
       setLanguage(target.dataset.lang);
     }

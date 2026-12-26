@@ -164,6 +164,11 @@ public class MainActivity extends Activity {
             public void onPermissionRequest(PermissionRequest request) {
                 handleWebPermission(request);
             }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingPermission == request) pendingPermission = null;
+            }
         });
     }
 
@@ -380,6 +385,15 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         handleBack();
+    }
+
+    @Override
+    protected void onStop() {
+        // A hands-free tap can outlive the touch. Cancel it when leaving the app.
+        if (webView != null) {
+            webView.evaluateJavascript("window.dispatchEvent(new Event('sheyna-mic-cancel'))", null);
+        }
+        super.onStop();
     }
 
     @Override

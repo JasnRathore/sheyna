@@ -1,3 +1,4 @@
+import { VoiceInput, micHint, type MicState } from "../../../src/remote/web/voice-input";
 import { ArrowUp, ChevronsUpDown, LoaderCircle, Mic, Paperclip, Square, Volume2, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
@@ -67,14 +68,13 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
   // Voice input: hold-to-talk with repo term resolutions shown as chips.
   const [lang, setLang] = useState<string>(() => voiceSettings.lang === "auto" || voiceSettings.lang === "hi-IN" || voiceSettings.lang === "mr-IN" || voiceSettings.lang === "en-IN" ? voiceSettings.lang : "auto");
   const [savingTts, setSavingTts] = useState(false);
-  const [recording, setRecording] = useState(false);
+  const [micState, setMicState] = useState<MicState>("idle");
+  const [handsFree, setHandsFree] = useState(() => localStorage.getItem("handsFreeMic") === "1");
+  const recording = micState !== "idle";
   const [transcribing, setTranscribing] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [ambiguity, setAmbiguity] = useState<Ambiguity | null>(null);
-  const recorder = useRef<MediaRecorder | null>(null);
-  const chunks = useRef<Blob[]>([]);
-  const startedAt = useRef(0);
-  const capTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [mic] = useState(() => new VoiceInput());
   const typed = hidden ? null : text.match(/^\/(\S*)$/);
   // The @file mention the caret is at the end of, if any.
   const mentioning = !hidden && /(?:^|\s)@(?:"[^"\n]*|[^\s"]*)$/.test(text.slice(0, caret)) && /^(\s|$)/.test(text.slice(caret));
@@ -225,10 +225,7 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
     if (voiceSettings.lang === "auto" || voiceSettings.lang === "hi-IN" || voiceSettings.lang === "mr-IN" || voiceSettings.lang === "en-IN") setLang(voiceSettings.lang);
   }, [voiceSettings.lang]);
 
-  useEffect(() => () => {
-    if (capTimer.current !== null) clearTimeout(capTimer.current);
-    recorder.current?.stream.getTracks().forEach((track) => track.stop());
-  }, []);
+  useEffect(() => () => mic.stop(true), [mic]);
 
   const pickCandidate = (term: string) => {
     if (!ambiguity) return;
@@ -269,47 +266,11 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
     }
   };
 
-  const stopRecording = () => {
-    if (capTimer.current !== null) {
-      clearTimeout(capTimer.current);
-      capTimer.current = null;
-    }
-    const rec = recorder.current;
-    if (rec !== null && rec.state !== "inactive") rec.stop();
-  };
-
-  const startRecording = async () => {
-    if (recording || transcribing) return;
+  const startRecording = () => {
+    if (transcribing) return;
     setVoiceError(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const rec = new MediaRecorder(stream);
-      chunks.current = [];
-      rec.ondataavailable = (event) => { if (event.data.size > 0) chunks.current.push(event.data); };
-      rec.onstop = () => {
-        const seconds = Math.max(0.1, (Date.now() - startedAt.current) / 1000);
-        for (const track of stream.getTracks()) track.stop();
-        recorder.current = null;
-        setRecording(false);
-        const blob = new Blob(chunks.current, { type: rec.mimeType || "audio/webm" });
-        chunks.current = [];
-        if (blob.size === 0) {
-          setVoiceError("No audio was recorded. Hold the button and speak, then try again");
-          return;
-        }
-        void transcribe(blob, seconds);
-      };
-      recorder.current = rec;
-      startedAt.current = Date.now();
-      rec.start();
-      setRecording(true);
-      // Sarvam's REST speech-to-text takes up to 30 seconds; stop the recorder at the limit.
-      capTimer.current = setTimeout(() => stopRecording(), 30_000);
-      setAmbiguity(null);
-    } catch (err) {
-      setRecording(false);
-      setVoiceError("Microphone unavailable: " + (err instanceof Error ? err.message : String(err)) + ". You can still type.");
-    }
+    setAmbiguity(null);
+    void mic.start(handsFree, setMicState, (blob, seconds) => void transcribe(blob, seconds), setVoiceError);
   };
 
   const saveVoice = async (patch: VoiceSettings) => {
@@ -474,7 +435,7 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
         {(recording || transcribing) && (
           <div className="text-muted-foreground flex items-center gap-2 px-2 pt-1 pb-1 text-xs">
             <LoaderCircle className="text-brand size-3.5 animate-spin" />
-            {recording ? "Listening… release to transcribe (up to 30 s)" : "Transcribing…"}
+            {recording ? micHint(micState, handsFree) : "Transcribing…"}
           </div>
         )}
         {(voiceError ?? replySpeechError) !== null && <div className="text-destructive px-2 pt-1 pb-1 text-xs whitespace-pre-wrap">{voiceError ?? replySpeechError}</div>}
@@ -547,12 +508,26 @@ export function Composer({ state, cwd, savedId, history, completion, suggestions
                 <SelectItem value="en-IN">English</SelectItem>
               </SelectContent>
             </Select>
-            <Button variant={recording ? "default" : "secondary"} size="icon" className="size-8 rounded-full"
-              title={recording ? "Release to transcribe" : "Hold to talk"} aria-label="Hold to talk" disabled={transcribing}
-              onPointerDown={(e) => { e.preventDefault(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch {} void startRecording(); }}
-              onPointerUp={() => stopRecording()}
-              onPointerCancel={() => stopRecording()}
-              onLostPointerCapture={() => { if (recording) stopRecording(); }}>
+            <Button variant={handsFree ? "secondary" : "ghost"} size="sm" className="h-7 px-2 text-xs"
+              aria-pressed={handsFree} disabled={recording || transcribing}
+              title="Hands-free: click the mic, speak, then pause for 1.5 seconds to transcribe"
+              onClick={() => {
+                setHandsFree(!handsFree);
+                localStorage.setItem("handsFreeMic", handsFree ? "0" : "1");
+              }}>Hands-free</Button>
+            <Button variant={recording ? "default" : "secondary"} size="icon" className="size-8 rounded-full touch-none"
+              title={recording ? "Stop listening" : handsFree ? "Click to talk" : "Hold to talk"}
+              aria-label={recording ? "Stop listening" : handsFree ? "Click to talk" : "Hold to talk"} disabled={transcribing}
+              onClick={() => { if (handsFree) recording ? mic.stop() : startRecording(); }}
+              onPointerDown={(e) => {
+                if (handsFree || e.button !== 0 || !e.isPrimary) return;
+                e.preventDefault();
+                try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+                startRecording();
+              }}
+              onPointerUp={() => { if (!handsFree) mic.stop(); }}
+              onPointerCancel={() => { if (!handsFree) mic.stop(); }}
+              onLostPointerCapture={() => { if (!handsFree) mic.stop(); }}>
               {transcribing ? <LoaderCircle className="animate-spin" /> : <Mic />}
             </Button>
             <Button size="icon" className="size-8 rounded-full" title={stop ? "Stop (Esc)" : "Send (Enter)"} disabled={!stop && (empty || held)}

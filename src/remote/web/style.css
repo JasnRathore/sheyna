@@ -633,6 +633,7 @@ details.item[open] > summary { border-bottom: 1px solid var(--border); }
 .composer-status { font-size: 11px; color: var(--fg-muted); padding: 4px 7px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer-status:empty { display: none; }
 .mic { background: var(--surface-2); touch-action: none; user-select: none; }
+.mic.hands-free:not(.recording) { color: var(--brand); box-shadow: inset 0 0 0 1px currentColor; }
 .mic.recording { background: var(--danger); color: #fff; animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--danger) 22%, transparent); } }
 .stop { background: var(--danger); color: #fff; }
