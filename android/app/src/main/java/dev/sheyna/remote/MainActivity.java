@@ -9,6 +9,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.View;
@@ -22,6 +23,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.window.OnBackInvokedDispatcher;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
@@ -51,6 +53,9 @@ public class MainActivity extends Activity {
         setContentView(R.layout.activity_main);
 
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true);
+        }
         webView = findViewById(R.id.web_view);
         setupView = findViewById(R.id.setup_view);
         errorView = findViewById(R.id.error_view);
@@ -75,6 +80,9 @@ public class MainActivity extends Activity {
         });
 
         configureWebView();
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
+        }
 
         String saved = prefs.getString(KEY_SERVER, "");
         serverInput.setText(saved);
@@ -262,13 +270,31 @@ public class MainActivity extends Activity {
         else request.deny();
     }
 
-    @Override
-    public void onBackPressed() {
-        if (webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
-            webView.goBack();
+    private static final String CLOSE_OVERLAY_JS =
+        "(function(){"
+        + "var d=document.getElementById('drawer'),s=document.getElementById('sheet');"
+        + "var open=(d&&!d.classList.contains('hidden'))||(s&&!s.classList.contains('hidden'));"
+        + "if(open){"
+        + "if(history.state&&history.state.overlay===true){history.back();}else{window.dispatchEvent(new PopStateEvent('popstate'));}"
+        + "return 'closed';}"
+        + "if(history.state&&history.state.overlay===true){history.back();return 'closed';}"
+        + "return 'none';})()";
+
+    private void handleBack() {
+        if (webView.getVisibility() != View.VISIBLE) {
+            finish();
             return;
         }
-        super.onBackPressed();
+        webView.evaluateJavascript(CLOSE_OVERLAY_JS, value -> {
+            if (value != null && value.contains("closed")) return;
+            if (webView.canGoBack()) webView.goBack();
+            else finish();
+        });
+    }
+
+    @Override
+    public void onBackPressed() {
+        handleBack();
     }
 
     @Override

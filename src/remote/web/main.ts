@@ -41,6 +41,7 @@ let runningSessions: RunningSession[] = [];
 // Composer/voice local state
 let recorder: MediaRecorder | null = null;
 let recording = false;
+let micHeld = false;
 let recordingChunks: Blob[] = [];
 let recordingStarted = 0;
 let recordingTimer: ReturnType<typeof setTimeout> | null = null;
@@ -408,8 +409,12 @@ async function postInput(message: object, alreadySynced = false): Promise<void> 
       throw new Error(typeof body?.error === "string" ? body.error : `Request failed (${res.status}).`);
     }
   } catch (err) {
-    if (err instanceof UnauthorizedError) showPairScreen(err.message);
-    else voiceError = err instanceof Error ? err.message : String(err);
+    if (err instanceof UnauthorizedError) {
+      showPairScreen(err.message);
+    } else {
+      voiceError = err instanceof Error ? err.message : String(err);
+      scheduleRender();
+    }
   }
 }
 
@@ -872,6 +877,11 @@ function startRecording(): void {
   void (async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // A first-use permission dialog cancels the pointer press; do not start a ghost recording.
+      if (!micHeld) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
       const rec = new MediaRecorder(stream);
       recordingChunks = [];
       rec.ondataavailable = (event) => {
@@ -1031,11 +1041,19 @@ function bindEvents(): void {
     } catch {
       /* optional */
     }
+    micHeld = true;
     startRecording();
   });
-  mic.addEventListener("pointerup", () => stopRecording());
-  mic.addEventListener("pointercancel", () => stopRecording());
+  mic.addEventListener("pointerup", () => {
+    micHeld = false;
+    stopRecording();
+  });
+  mic.addEventListener("pointercancel", () => {
+    micHeld = false;
+    stopRecording();
+  });
   mic.addEventListener("pointerleave", () => {
+    micHeld = false;
     if (recording) stopRecording();
   });
   mic.addEventListener("contextmenu", (event) => event.preventDefault());

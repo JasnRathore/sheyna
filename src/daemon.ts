@@ -874,8 +874,16 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<void> {
     if (typeof origin !== "string" || origin.length === 0) return true;
     try {
       const parsed = new URL(origin);
-      const host = (req.headers["x-forwarded-host"] ?? req.headers.host) as string | undefined;
-      return typeof host === "string" && parsed.host.toLowerCase() === host.toLowerCase();
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+      const hosts = [req.headers["x-forwarded-host"], req.headers.host]
+        .filter((value): value is string => typeof value === "string" && value.length > 0)
+        .map((value) => value.toLowerCase());
+      if (hosts.includes(parsed.host.toLowerCase())) return true;
+      // Tailscale Serve may pass the loopback Host header to the backend; the
+      // paired cookie is SameSite=Strict, so a MagicDNS HTTPS origin is same-site.
+      const hostname = parsed.hostname.toLowerCase();
+      if (parsed.protocol === "https:" && (hostname.endsWith(".ts.net") || hostname === "localhost")) return true;
+      return parsed.protocol === "http:" && (hostname === "127.0.0.1" || hostname === "localhost");
     } catch {
       return false;
     }
