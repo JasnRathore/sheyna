@@ -49,7 +49,8 @@ jobs:
           const desktop = JSON.parse(fs.readFileSync("desktop/package.json", "utf8")).version;
           const tauri = JSON.parse(fs.readFileSync("desktop/src-tauri/tauri.conf.json", "utf8")).version;
           const cargo = /^version\s*=\s*"([^"]+)"/m.exec(fs.readFileSync("desktop/src-tauri/Cargo.toml", "utf8"))?.[1];
-          const versions = { root, desktop, tauri, cargo };
+          const android = /versionName\s*=\s*"([^"]+)"/.exec(fs.readFileSync("android/app/build.gradle.kts", "utf8"))?.[1];
+          const versions = { root, desktop, tauri, cargo, android };
           const wrong = Object.entries(versions).filter(([, value]) => value !== tag);
           if (wrong.length > 0) {
             console.error(`Version mismatch for tag v${tag}:`, versions);
@@ -125,8 +126,45 @@ jobs:
             release-assets/sheyna-windows-x64.msi
             release-assets/sheyna-windows-x64-setup.exe
 
+  build-android:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Build signed APK and Android App Bundle
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -eu
+          : "${ANDROID_KEYSTORE_BASE64:?Missing signing key}" "${ANDROID_KEYSTORE_PASSWORD:?Missing signing password}"
+          export ANDROID_KEYSTORE_PATH="$(mktemp)"
+          trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          unset ANDROID_KEYSTORE_BASE64
+          bash gradlew --no-daemon :app:assembleRelease :app:bundleRelease
+          mkdir -p ../release-assets
+          cp app/build/outputs/apk/release/app-release.apk ../release-assets/sheyna-android.apk
+          cp app/build/outputs/bundle/release/app-release.aab ../release-assets/sheyna-android.aab
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify ../release-assets/sheyna-android.apk
+          jarsigner -verify ../release-assets/sheyna-android.aab | grep -F 'jar verified.'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: release-assets/
+          if-no-files-found: error
+
   release:
-    needs: [test, build-cli, build-desktop-windows]
+    needs: [test, build-cli, build-desktop-windows, build-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -140,6 +178,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: desktop-windows
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: android
           path: release-assets
       - name: Generate update manifest
         env:
@@ -163,6 +205,8 @@ jobs:
               release-assets/sheyna-windows-x64.exe \
               release-assets/sheyna-windows-x64.msi \
               release-assets/sheyna-windows-x64-setup.exe \
+              release-assets/sheyna-android.apk \
+              release-assets/sheyna-android.aab \
               release-assets/latest.json --clobber
           else
             gh release create "${GITHUB_REF_NAME}" \
@@ -171,6 +215,8 @@ jobs:
               release-assets/sheyna-windows-x64.exe \
               release-assets/sheyna-windows-x64.msi \
               release-assets/sheyna-windows-x64-setup.exe \
+              release-assets/sheyna-android.apk \
+              release-assets/sheyna-android.aab \
               release-assets/latest.json \
               --title "sheyna ${GITHUB_REF_NAME}" \
               --notes-file release-notes.txt \

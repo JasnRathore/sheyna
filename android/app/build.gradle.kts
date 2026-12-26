@@ -14,8 +14,18 @@ android {
         versionName = "0.1.6"
     }
 
+    val releaseKey = System.getenv("ANDROID_KEYSTORE_PATH")?.let { path ->
+        signingConfigs.create("release") {
+            storeFile = file(path)
+            storePassword = requireNotNull(System.getenv("ANDROID_KEYSTORE_PASSWORD"))
+            keyAlias = "sheyna"
+            keyPassword = storePassword
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = releaseKey
             isMinifyEnabled = false
         }
     }
