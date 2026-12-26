@@ -291,6 +291,8 @@ sheyna remote revoke <id|all>    # revoke one device or all of them
 sheyna remote off                # stop remote access and remove the Serve handler
 ```
 
+You can also control remote access from the desktop app: open **Settings → Remote** to turn it on or off, copy the mobile and desktop web URLs, generate a pairing code and link, and revoke paired devices. The CLI commands below do the same thing.
+
 Setup:
 
 1. Install Tailscale on the PC and Android phone and sign in to the same tailnet. Enable HTTPS certificates for the tailnet in the Tailscale admin console if prompted.

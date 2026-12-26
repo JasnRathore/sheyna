@@ -14,6 +14,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Smartphone,
   Square,
   Trash2,
   Upload,
@@ -41,7 +42,27 @@ import {
 import { isWebClient } from "@/bridge";
 import { cn } from "@/lib/utils";
 
-type Tab = "startup" | "sessions" | "providers" | "projects" | "transfer" | "paths" | "update";
+type Tab = "startup" | "sessions" | "providers" | "projects" | "remote" | "transfer" | "paths" | "update";
+
+type RemoteDevice = { id: string; name: string; createdAt: string; lastSeenAt?: string };
+type RemoteStatus = {
+  enabled: boolean;
+  port: number;
+  httpsPort: number;
+  running: boolean;
+  devices: RemoteDevice[];
+  url?: string | null;
+  desktopUrl?: string | null;
+  error?: string;
+  tailscale?: { installed: boolean; backendState: string; dnsName?: string | null; error?: string };
+};
+type RemotePairing = {
+  code: string;
+  expiresAt: string;
+  url?: string | null;
+  desktopUrl?: string | null;
+  pairingUrl?: string;
+};
 
 type ImportResult = {
   imported: number;
@@ -160,6 +181,7 @@ const TABS: { id: Tab; label: string; icon: LucideIcon }[] = [
   { id: "sessions", label: "Sessions", icon: Archive },
   { id: "providers", label: "Providers", icon: KeyRound },
   { id: "projects", label: "Projects", icon: FolderOpen },
+  { id: "remote", label: "Remote", icon: Smartphone },
   { id: "paths", label: "Paths", icon: HardDrive },
   { id: "transfer", label: "Import / Export", icon: ArrowLeftRight },
   { id: "update", label: "Updates", icon: RefreshCw },
@@ -187,8 +209,15 @@ export function SettingsView({
   request,
 }: SettingsViewProps) {
   const web = isWebClient();
-  const visibleTabs = web ? TABS.filter((item) => item.id !== "paths" && item.id !== "update") : TABS;
+  const visibleTabs = web ? TABS.filter((item) => item.id !== "paths" && item.id !== "update" && item.id !== "remote") : TABS;
   const [tab, setTab] = useState<Tab>("startup");
+  const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
+  const [remoteLoaded, setRemoteLoaded] = useState(false);
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [remoteBusy, setRemoteBusy] = useState<string | null>(null);
+  const [remoteNotice, setRemoteNotice] = useState<{ level: "ok" | "error" | "info"; text: string } | null>(null);
+  const [remotePairing, setRemotePairing] = useState<RemotePairing | null>(null);
+  const [remoteCopied, setRemoteCopied] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [providerNotice, setProviderNotice] = useState<{ level: "ok" | "error"; text: string } | null>(null);
@@ -293,6 +322,10 @@ export function SettingsView({
     if (tab === "paths" && !pathsLoaded) void loadPaths();
   }, [tab, pathsLoaded]);
 
+  useEffect(() => {
+    if (tab === "remote" && !remoteLoaded) void loadRemote();
+  }, [tab, remoteLoaded]);
+
   // Each section starts at its top; the pane that scrolls belongs to the app shell.
   useEffect(() => {
     rootRef.current?.parentElement?.scrollTo({ top: 0 });
@@ -310,6 +343,115 @@ export function SettingsView({
       setStartupError(err instanceof Error ? err.message : String(err));
     } finally {
       setStartupBusy(false);
+    }
+  };
+
+  async function loadRemote(): Promise<void> {
+    setRemoteLoading(true);
+    setRemoteNotice(null);
+    try {
+      const raw = await tauri().core.invoke<string>("remote_status");
+      const status = JSON.parse(raw) as RemoteStatus;
+      setRemoteStatus(status);
+      if (!status.enabled) setRemotePairing(null);
+    } catch (err) {
+      setRemoteNotice({ level: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setRemoteLoaded(true);
+      setRemoteLoading(false);
+    }
+  }
+
+  const enableRemote = async () => {
+    setRemoteBusy("on");
+    setRemoteNotice(null);
+    try {
+      const raw = await tauri().core.invoke<string>("remote_on", { httpsPort: remoteStatus?.httpsPort ?? null });
+      const result = JSON.parse(raw) as {
+        enabled?: boolean;
+        url?: string | null;
+        desktopUrl?: string | null;
+        pairing?: { code: string; expiresAt: string };
+        pairingUrl?: string;
+      };
+      if (result.pairing !== undefined) {
+        setRemotePairing({
+          ...result.pairing,
+          url: result.url ?? null,
+          desktopUrl: result.desktopUrl ?? null,
+          ...(result.pairingUrl !== undefined ? { pairingUrl: result.pairingUrl } : {}),
+        });
+      }
+      await loadRemote();
+      setRemoteNotice({ level: "ok", text: "Remote access is on." });
+    } catch (err) {
+      setRemoteNotice({ level: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setRemoteBusy(null);
+    }
+  };
+
+  const disableRemote = async () => {
+    setRemoteBusy("off");
+    setRemoteNotice(null);
+    try {
+      await tauri().core.invoke<string>("remote_off");
+      setRemotePairing(null);
+      await loadRemote();
+      setRemoteNotice({ level: "ok", text: "Remote access is off." });
+    } catch (err) {
+      setRemoteNotice({ level: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setRemoteBusy(null);
+    }
+  };
+
+  const pairRemote = async () => {
+    setRemoteBusy("pair");
+    setRemoteNotice(null);
+    try {
+      const raw = await tauri().core.invoke<string>("remote_pair");
+      const result = JSON.parse(raw) as {
+        pairing?: { code: string; expiresAt: string };
+        url?: string | null;
+        pairingUrl?: string;
+      };
+      if (result.pairing !== undefined) {
+        setRemotePairing({
+          ...result.pairing,
+          url: result.url ?? remoteStatus?.url ?? null,
+          ...(result.pairingUrl !== undefined ? { pairingUrl: result.pairingUrl } : {}),
+        });
+      }
+      setRemoteNotice({ level: "ok", text: "New pairing code created." });
+    } catch (err) {
+      setRemoteNotice({ level: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setRemoteBusy(null);
+    }
+  };
+
+  const revokeRemote = async (id: string) => {
+    setRemoteBusy("revoke:" + id);
+    setRemoteNotice(null);
+    try {
+      await tauri().core.invoke<string>("remote_revoke", { id });
+      await loadRemote();
+      setRemoteNotice({ level: "ok", text: id === "all" ? "All paired devices were revoked." : "Device revoked." });
+    } catch (err) {
+      setRemoteNotice({ level: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setRemoteBusy(null);
+    }
+  };
+
+  const copyRemote = async (text: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setRemoteCopied(key);
+      setTimeout(() => setRemoteCopied((current) => (current === key ? null : current)), 1600);
+    } catch {
+      /* clipboard may be unavailable */
     }
   };
 
@@ -1326,6 +1468,145 @@ export function SettingsView({
                 </>
               )}
               <Notice notice={pathsNotice} />
+            </Page>
+          )}
+
+          {tab === "remote" && (
+            <Page title="Remote" description="Use sheyna from the Android app or a browser over Tailscale.">
+              <Group
+                title="Tailscale remote access"
+                action={
+                  <Button variant="ghost" size="icon" className="size-7" title="Refresh status" aria-label="Refresh remote status" disabled={remoteLoading} onClick={() => void loadRemote()}>
+                    <RefreshCw className={cn("size-3.5", remoteLoading && "animate-spin")} />
+                  </Button>
+                }
+              >
+                <Row
+                  icon={<Smartphone className="size-5 shrink-0" />}
+                  title={remoteStatus?.enabled ? "Remote access is on" : "Remote access is off"}
+                  description={
+                    remoteStatus?.tailscale
+                      ? !remoteStatus.tailscale.installed
+                        ? "Tailscale CLI was not found on this computer."
+                        : `Tailscale: ${remoteStatus.tailscale.backendState}${remoteStatus.tailscale.dnsName ? " · " + remoteStatus.tailscale.dnsName.replace(/\.$/, "") : ""}`
+                      : remoteLoading
+                        ? "Checking status…"
+                        : "Status not loaded."
+                  }
+                  control={
+                    <Button
+                      variant={remoteStatus?.enabled ? "outline" : "default"}
+                      size="sm"
+                      disabled={remoteBusy !== null || remoteLoading || (remoteStatus === null && remoteLoaded)}
+                      onClick={() => {
+                        if (remoteStatus?.enabled) void disableRemote();
+                        else void enableRemote();
+                      }}
+                    >
+                      {remoteBusy === "on" ? "Starting…" : remoteBusy === "off" ? "Stopping…" : remoteStatus?.enabled ? "Turn off" : "Turn on"}
+                    </Button>
+                  }
+                >
+                  {remoteStatus?.error !== undefined && <p className="text-destructive text-xs break-words">{remoteStatus.error}</p>}
+                  {remoteStatus?.tailscale?.error !== undefined && (
+                    <p className="text-destructive text-xs break-words">{remoteStatus.tailscale.error}</p>
+                  )}
+                </Row>
+              </Group>
+
+              {remoteStatus?.enabled && (
+                <>
+                  <Group title="Addresses">
+                    {remoteStatus.url && (
+                      <Row
+                        title="Mobile / Android URL"
+                        description={remoteStatus.url}
+                        control={
+                          <Button variant="outline" size="sm" onClick={() => void copyRemote(remoteStatus.url ?? "", "mobile")}>
+                            {remoteCopied === "mobile" ? "Copied" : "Copy"}
+                          </Button>
+                        }
+                      />
+                    )}
+                    {remoteStatus.url && (
+                      <Row
+                        title="Desktop web app"
+                        description={`${remoteStatus.url}/desktop/`}
+                        control={
+                          <Button variant="outline" size="sm" onClick={() => void copyRemote(`${remoteStatus.url}/desktop/`, "desktop")}>
+                            {remoteCopied === "desktop" ? "Copied" : "Copy"}
+                          </Button>
+                        }
+                      />
+                    )}
+                  </Group>
+
+                  <Group
+                    title="Pair a device"
+                    action={
+                      <Button size="sm" disabled={remoteBusy !== null} onClick={() => void pairRemote()}>
+                        {remoteBusy === "pair" ? "Generating…" : "New code"}
+                      </Button>
+                    }
+                  >
+                    {remotePairing ? (
+                      <>
+                        <Row
+                          title={`Pairing code: ${remotePairing.code}`}
+                          description={`Expires ${new Date(remotePairing.expiresAt).toLocaleString()}`}
+                          control={
+                            remotePairing.pairingUrl ? (
+                              <Button variant="outline" size="sm" onClick={() => void copyRemote(remotePairing.pairingUrl ?? "", "link")}>
+                                {remoteCopied === "link" ? "Copied" : "Copy link"}
+                              </Button>
+                            ) : undefined
+                          }
+                        />
+                        {remotePairing.pairingUrl && (
+                          <p className="text-muted-foreground px-1 font-mono text-xs break-all">{remotePairing.pairingUrl}</p>
+                        )}
+                        <p className="text-muted-foreground px-1 text-xs">
+                          On Android open the sheyna app or the pairing link in Chrome and enter this code once. On a computer open the Desktop web app URL and enter the same code.
+                        </p>
+                      </>
+                    ) : (
+                      <Empty>Create a one-time code to pair the Android app or a browser.</Empty>
+                    )}
+                  </Group>
+
+                  <Group
+                    title="Paired devices"
+                    action={
+                      remoteStatus.devices.length > 0 ? (
+                        <Button variant="ghost" size="xs" disabled={remoteBusy !== null} onClick={() => void revokeRemote("all")}>
+                          Revoke all
+                        </Button>
+                      ) : undefined
+                    }
+                  >
+                    {remoteStatus.devices.length === 0 ? (
+                      <Empty>No paired devices yet.</Empty>
+                    ) : (
+                      remoteStatus.devices.map((device) => (
+                        <Row
+                          key={device.id}
+                          title={device.name}
+                          description={`${device.id} · paired ${new Date(device.createdAt).toLocaleString()}${device.lastSeenAt ? ` · last seen ${new Date(device.lastSeenAt).toLocaleString()}` : ""}`}
+                          control={
+                            <Button variant="outline" size="sm" disabled={remoteBusy !== null} onClick={() => void revokeRemote(device.id)}>
+                              Revoke
+                            </Button>
+                          }
+                        />
+                      ))
+                    )}
+                  </Group>
+                </>
+              )}
+              <Notice notice={remoteNotice} />
+              <p className="text-muted-foreground px-1 text-xs">
+                Requires Tailscale on this PC and the phone, signed into the same tailnet. The mobile and desktop web clients are served by the background daemon on a loopback port and exposed only on your tailnet.
+              </p>
             </Page>
           )}
 

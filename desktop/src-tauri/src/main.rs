@@ -602,6 +602,89 @@ fn paths_reset_node(app: AppHandle) -> Result<String, String> {
     Ok(collect_paths_status(&app).to_string())
 }
 
+/// Runs a `sheyna remote` command and returns its JSON, surfacing the CLI's
+/// JSON error message when the command exits non-zero.
+fn run_remote_cli(app: &AppHandle, args: &[String]) -> Result<String, String> {
+    let mut command = cli_command(app, args)?;
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let output = command
+        .output()
+        .map_err(|e| format!("Could not run the sheyna CLI: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&stdout) {
+            if let Some(message) = value.get("error").and_then(|v| v.as_str()) {
+                if !message.is_empty() {
+                    return Err(message.to_string());
+                }
+            }
+        }
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            "Command failed.".into()
+        } else {
+            detail
+        });
+    }
+    Ok(stdout)
+}
+
+/// Current Tailscale remote access status, URLs, devices and Tailscale state.
+#[tauri::command]
+fn remote_status(app: AppHandle) -> Result<String, String> {
+    run_remote_cli(
+        &app,
+        &["remote".into(), "status".into(), "--json".into()],
+    )
+}
+
+/// Enables remote access and returns the URL, pairing code and QR link.
+#[tauri::command]
+fn remote_on(app: AppHandle, https_port: Option<u32>) -> Result<String, String> {
+    let mut args: Vec<String> = vec!["remote".into(), "on".into(), "--json".into()];
+    if let Some(port) = https_port {
+        if port > 0 {
+            args.push("--https-port".into());
+            args.push(port.to_string());
+        }
+    }
+    run_remote_cli(&app, &args)
+}
+
+/// Disables remote access and removes the Tailscale Serve handler.
+#[tauri::command]
+fn remote_off(app: AppHandle) -> Result<String, String> {
+    run_remote_cli(
+        &app,
+        &["remote".into(), "off".into(), "--json".into()],
+    )
+}
+
+/// Creates a fresh one-time pairing code and returns its link.
+#[tauri::command]
+fn remote_pair(app: AppHandle) -> Result<String, String> {
+    run_remote_cli(
+        &app,
+        &["remote".into(), "pair".into(), "--json".into()],
+    )
+}
+
+/// Revokes one paired device by id, or "all".
+#[tauri::command]
+fn remote_revoke(app: AppHandle, id: String) -> Result<String, String> {
+    run_remote_cli(
+        &app,
+        &[
+            "remote".into(),
+            "revoke".into(),
+            id,
+            "--json".into(),
+        ],
+    )
+}
+
 /// Returns the update check result JSON from the configured manifest.
 #[tauri::command]
 fn update_check(app: AppHandle) -> Result<String, String> {
@@ -1075,7 +1158,12 @@ fn main() {
             update_check,
             update_set_source,
             update_install,
-            restart_app
+            restart_app,
+            remote_status,
+            remote_on,
+            remote_off,
+            remote_pair,
+            remote_revoke
         ])
         .run(tauri::generate_context!())
         .expect("failed to run sheyna desktop");
