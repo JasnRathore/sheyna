@@ -258,6 +258,14 @@ export function renderMarkdown(text: string): string {
   let paragraph: string[] = [];
   let list: string[] = [];
   let code: string[] | null = null;
+  let codeLang = "";
+  const pushCode = (lang: string, lines: string[]) => {
+    const copyIcon =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
+    out.push(
+      `<div class="code-block"><div class="code-head"><span class="code-lang">${escapeHtml(lang || "code")}</span><button type="button" class="code-copy" data-action="copy-code">${copyIcon}Copy</button></div><pre><code>${escapeHtml(lines.join("\n"))}</code></pre></div>`,
+    );
+  };
   const flushParagraph = () => {
     if (paragraph.length === 0) return;
     out.push(`<p>${paragraph.map(renderInline).join("<br>")}</p>`);
@@ -275,16 +283,19 @@ export function renderMarkdown(text: string): string {
   for (const line of lines) {
     if (code !== null) {
       if (/^\s*```/.test(line)) {
-        out.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`);
+        pushCode(codeLang, code);
         code = null;
+        codeLang = "";
       } else {
         code.push(line);
       }
       continue;
     }
-    if (/^\s*```/.test(line)) {
+    const fence = /^\s*```(.*)$/.exec(line);
+    if (fence) {
       flush();
       code = [];
+      codeLang = (fence[1] ?? "").trim().split(/\s+/)[0] ?? "";
       continue;
     }
     const heading = /^(#{1,4})\s+(.*)$/.exec(line);
@@ -318,7 +329,7 @@ export function renderMarkdown(text: string): string {
     flushList();
     paragraph.push(line);
   }
-  if (code !== null) out.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`);
+  if (code !== null) pushCode(codeLang, code);
   flush();
   return out.join("");
 }

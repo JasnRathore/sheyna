@@ -71,7 +71,7 @@ async function printPairing(
   write(`Pairing code: ${code}`);
   write(`Expires: ${expiresAt}`);
   if (baseUrl !== null) {
-    write(`Open on Android (with Tailscale connected): ${baseUrl}`);
+    write(`Open on Android or a desktop browser (with Tailscale connected): ${baseUrl}`);
     if (link !== null) write(`Pairing link: ${link}`);
   }
   try {
@@ -167,7 +167,6 @@ export async function runRemoteCommand(options: RemoteCommandOptions): Promise<n
           JSON.stringify({
             enabled: true,
             url,
-            desktopUrl: url !== null ? `${url}/desktop/` : null,
             port: status.port,
             httpsPort: status.httpsPort,
             pairing: issued,
@@ -178,9 +177,8 @@ export async function runRemoteCommand(options: RemoteCommandOptions): Promise<n
       }
       write(`Remote access is on.${url !== null ? " " + url : ""}`);
       if (url === null) write("Tailscale did not report a MagicDNS name; run `sheyna remote status` after MagicDNS is enabled.");
-      if (url !== null) write(`Desktop web app (full desktop UI): ${url}/desktop/`);
       await printPairing(write, issued.code, issued.expiresAt, url, json);
-      write("Keep this PC awake and Tailscale connected. On Android use the sheyna app or open the link in Chrome; on a computer open /desktop/ for the full desktop UI.");
+      write("Keep this PC awake and Tailscale connected. Open the URL on Android (sheyna app or Chrome) or on a desktop browser; each gets the right interface automatically.");
       return 0;
     }
 

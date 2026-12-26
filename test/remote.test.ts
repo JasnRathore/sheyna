@@ -144,12 +144,21 @@ describe("daemon remote access over loopback", () => {
       const port = state.port;
       assert.ok(calls.some((args) => args[0] === "serve" && args.includes("--https=8443") && args.includes("http://127.0.0.1:" + port)));
 
-      // Static web app is served with security headers.
-      const html = await fetch(`http://127.0.0.1:${port}/`);
+      // One URL serves the right interface per device: mobile UA gets the mobile PWA.
+      const html = await fetch(`http://127.0.0.1:${port}/`, {
+        headers: { "user-agent": "Mozilla/5.0 (Linux; Android 15; SM-A356E) AppleWebKit/537.36 Mobile Safari/537.36" },
+      });
       assert.equal(html.status, 200);
       assert.match(html.headers.get("content-type") ?? "", /text\/html/);
       assert.match(html.headers.get("content-security-policy") ?? "", /default-src 'self'/);
-      assert.match(await html.text(), /Connect to sheyna/);
+      assert.match(await html.text(), /Pair with sheyna/);
+
+      // Desktop UA on the same URL gets the full desktop web UI.
+      const rootDesktop = await fetch(`http://127.0.0.1:${port}/`, {
+        headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36" },
+      });
+      assert.equal(rootDesktop.status, 200);
+      assert.match(await rootDesktop.text(), /<div id="root"><\/div>/);
 
       // Remote API rejects requests without a paired cookie.
       const unauth = await fetch(`http://127.0.0.1:${port}/v1/sessions`);

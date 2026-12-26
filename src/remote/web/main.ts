@@ -445,25 +445,65 @@ async function loadVoiceSettings(): Promise<void> {
   }
 }
 
+const ICON_PATHS: Record<string, string> = {
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  speaker: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>',
+  stop: '<rect width="12" height="12" x="6" y="6" rx="2" fill="currentColor" stroke="none"/>',
+  sparkles: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
+  paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  sliders: '<line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/>',
+};
+
+function ico(name: string, className = ""): string {
+  return `<svg class="ico ${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] ?? ""}</svg>`;
+}
+
+function folderLabel(fullPath: string): string {
+  return fullPath.split(/[\\/]/).filter(Boolean).pop() ?? fullPath;
+}
+
+function currentModelLabel(): string {
+  const catalog = ui.catalog;
+  if (!catalog) return "Model";
+  for (const group of catalog.providerGroups ?? []) {
+    if (group.selected === true || catalog.provider === group.provider) {
+      const found = group.models.find((m) => m.id === catalog.model);
+      if (found) return found.name;
+    }
+  }
+  return (catalog.models ?? []).find((m) => m.id === catalog.model)?.name ?? catalog.model ?? "Model";
+}
+
+function diffHtml(lines: string[]): string {
+  return lines
+    .map((line) => {
+      const cls = line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : "";
+      return `<span class="${cls}">${escapeHtml(line)}</span>`;
+    })
+    .join("\n");
+}
+
 function rowHtml(row: Row): string {
   if (row.kind === "script") {
-    return `<details class="step-row"><summary>Script</summary><pre>${escapeHtml(row.code)}</pre></details>`;
+    return `<details class="step-row"><summary>${ico("terminal")}Script</summary><pre>${escapeHtml(row.code)}</pre></details>`;
   }
   if (row.kind === "tool") {
     if (row.diff.length > 0) {
-      const diff = row.diff
-        .map((line) => {
-          const cls = line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : "";
-          return `<span class="${cls}">${escapeHtml(line)}</span>`;
-        })
-        .join("\n");
-      return `<details class="step-row" ${row.ok ? "" : "open"}><summary>${row.ok ? "✎" : "⚠"} ${escapeHtml(row.text)}</summary><pre class="diff">${diff}</pre></details>`;
+      return `<details class="step-row" ${row.ok ? "" : "open"}><summary>${ico(row.ok ? "edit" : "alert")}${escapeHtml(row.text)}</summary><pre class="diff">${diffHtml(row.diff)}</pre></details>`;
     }
-    return `<div class="step-line ${row.ok ? "" : "failed"}">${row.ok ? "✓" : "⚠"} ${escapeHtml(row.text)}</div>`;
+    const icon = !row.ok ? "alert" : /^read /.test(row.text) ? "file" : /^shell /.test(row.text) ? "terminal" : "check";
+    return `<div class="step-line ${row.ok ? "" : "failed"}">${ico(icon)}<span>${escapeHtml(row.text)}</span></div>`;
   }
   const title = row.kind === "output" ? "Command output" : row.ok ? "Result" : "Script failed";
   if (!row.text) return "";
-  return `<details class="step-row" ${row.ok || row.kind === "output" ? "" : "open"}><summary>${title}</summary><pre>${escapeHtml(row.text)}</pre></details>`;
+  return `<details class="step-row" ${row.ok || row.kind === "output" ? "" : "open"}><summary>${ico(row.kind === "output" ? "terminal" : row.ok ? "check" : "alert")}${title}</summary><pre>${escapeHtml(row.text)}</pre></details>`;
 }
 
 function summarizeRows(rows: Row[]): string {
@@ -473,41 +513,90 @@ function summarizeRows(rows: Row[]): string {
   const count = (re: RegExp) => tools.filter((tool) => re.test(tool.text)).length;
   const parts = [
     [count(/^read /), "read", "file"],
-    [count(/^(edit|write) /), "changed", "file"],
+    [count(/^(edit|write) /), "edited", "file"],
     [count(/^shell /), "ran", "command"],
-    [count(/^(?!(read|edit|write|shell) )/), "did", "other step"],
+    [count(/^(?!(read|edit|write|shell) )/), "step", "step"],
   ] as const;
   return parts
     .filter(([n]) => n > 0)
     .map(([n, verb, noun]) => `${verb} ${n} ${noun}${n > 1 ? "s" : ""}`)
-    .join(", ");
+    .join(" · ");
+}
+
+function diffStats(rows: Row[]): { files: number; add: number; del: number } {
+  let files = 0;
+  let add = 0;
+  let del = 0;
+  for (const row of rows) {
+    if (row.kind !== "tool" || row.diff.length === 0) continue;
+    files += 1;
+    for (const line of row.diff) {
+      if (line.startsWith("+") && !line.startsWith("+++")) add += 1;
+      else if (line.startsWith("-") && !line.startsWith("---")) del += 1;
+    }
+  }
+  return { files, add, del };
+}
+
+const STARTERS: Array<{ icon: string; label: string; prompt: string }> = [
+  { icon: "file", label: "Explain how this project works", prompt: "Explain how this project is laid out and how the main parts fit together." },
+  { icon: "edit", label: "Review my uncommitted changes", prompt: "Review my uncommitted changes and point out bugs or risky spots." },
+  { icon: "terminal", label: "Run the tests and fix failures", prompt: "Run the tests, then fix whatever fails." },
+];
+
+function emptyHtml(): string {
+  if (!ui.catalog) {
+    return `<div class="empty-loading"><span class="spinner"></span>Loading session…</div>`;
+  }
+  const workspace = attached?.cwd || ui.catalog.workspace || "";
+  const starters = STARTERS.map(
+    (starter) => `<button class="starter" data-action="starter" data-prompt="${escapeHtml(starter.prompt)}">${ico(starter.icon)}<span>${escapeHtml(starter.label)}</span></button>`,
+  ).join("");
+  return `<div class="empty-state">
+    <img class="empty-logo" src="/icon-192.png" alt="" width="56" height="56" />
+    <h2>What should we work on?</h2>
+    ${workspace ? `<p>${escapeHtml(folderLabel(workspace))}</p>` : ""}
+    <div class="starters">${starters}</div>
+  </div>`;
 }
 
 function itemHtml(item: UiItem): string {
   switch (item.kind) {
     case "user": {
-      const files = (item.attachments ?? []).map((p) => `<span class="chip small">📎 ${escapeHtml(p.split(/[\\/]/).pop() ?? p)}</span>`).join("");
+      const files = (item.attachments ?? []).map((p) => `<span class="attachment-chip">${ico("paperclip")}${escapeHtml(p.split(/[\\/]/).pop() ?? p)}</span>`).join("");
       return `<div class="item user">${files}<div class="bubble">${escapeHtml(item.text)}</div></div>`;
     }
     case "assistant": {
       const isSpeaking = speaking?.itemId === item.id;
       const ttsOn = voiceSettings.tts === true;
-      const button = ttsOn
-        ? `<button class="reply-btn ${isSpeaking ? "speaking" : ""}" data-action="speak" data-id="${item.id}" aria-label="${isSpeaking ? "Stop speaking" : "Read aloud"}">${isSpeaking ? "■" : "🔊"}</button>`
+      const speakButton = ttsOn
+        ? `<button class="act-btn ${isSpeaking ? "speaking" : ""}" data-action="speak" data-id="${item.id}" aria-label="${isSpeaking ? "Stop speaking" : "Read aloud"}">${ico(isSpeaking ? "stop" : "speaker")}${isSpeaking ? "Stop" : "Read aloud"}</button>`
         : "";
-      return `<div class="item assistant" data-item-id="${item.id}"><div class="md">${renderMarkdown(item.text)}</div>${button}</div>`;
+      return `<div class="item assistant" data-item-id="${item.id}">
+        <div class="md">${renderMarkdown(item.text)}</div>
+        <div class="assistant-actions">
+          <button class="act-btn" data-action="copy-reply" data-id="${item.id}">${ico("copy")}Copy</button>
+          ${speakButton}
+        </div>
+      </div>`;
     }
     case "note":
       return `<div class="item note ${escapeHtml(item.level)}">${escapeHtml(item.text)}</div>`;
     case "section":
-      return `<details class="item section" open><summary>${escapeHtml(item.title)}</summary><pre>${escapeHtml(item.body)}</pre></details>`;
+      return `<details class="item fold-card" open><summary>${escapeHtml(item.title)}</summary><pre>${escapeHtml(item.body)}</pre></details>`;
     case "step": {
       const failed = item.rows.some((row) => row.kind !== "script" && !row.ok);
-      return `<details class="item step" ${!item.done || failed ? "open" : ""}><summary>${item.done ? (failed ? "⚠" : "✓") : "◌"} ${escapeHtml(summarizeRows(item.rows))}</summary><div class="step-body">${item.rows.map(rowHtml).join("")}</div></details>`;
+      const stats = diffStats(item.rows);
+      const title = stats.files > 0 && item.done ? `Edited ${stats.files} file${stats.files === 1 ? "" : "s"}` : summarizeRows(item.rows);
+      const meta = stats.files > 0 ? `<span class="step-meta"><span class="plus">+${stats.add}</span> <span class="minus">-${stats.del}</span></span>` : "";
+      const icon = !item.done
+        ? `<span class="step-icon run"><span class="spinner"></span></span>`
+        : `<span class="step-icon ${failed ? "fail" : "ok"}">${ico(failed ? "alert" : "check")}</span>`;
+      return `<details class="item step-card" ${!item.done || failed ? "open" : ""}><summary>${icon}<span class="step-title">${escapeHtml(title)}</span>${meta}</summary><div class="step-body">${item.rows.map(rowHtml).join("")}</div></details>`;
     }
     case "loaded": {
       const bits = [item.project, item.skills > 0 ? `${item.skills} skills` : "", item.commands.length > 0 ? `${item.commands.length} commands` : ""].filter(Boolean);
-      return bits.length > 0 ? `<div class="item loaded">${bits.map((b) => `<span class="chip small">${escapeHtml(String(b))}</span>`).join("")}</div>` : "";
+      return bits.length > 0 ? `<div class="item loaded-row">${ico("sparkles")}<span>${escapeHtml(bits.join(" · "))}</span></div>` : "";
     }
   }
   return "";
@@ -519,10 +608,12 @@ function render(): void {
   const running = attached !== null ? runningSessions.find((s) => s.id === attached!.sessionId) : undefined;
   const saved = catalog?.sessions?.find((s) => s.id === catalog?.sessionId);
   $("session-title").textContent = saved?.title || running?.title || (attached?.title || "New session");
-  $("workspace").textContent = attached?.cwd || catalog?.workspace || "";
+  const workspacePath = attached?.cwd || catalog?.workspace || "";
+  $("workspace").textContent = workspacePath ? folderLabel(workspacePath) : "";
+  $("workspace").title = workspacePath;
+  $("conn-dot").classList.toggle("online", synced);
   $("mode-btn").textContent = MODE_LABELS[ui.mode] ?? "Mode";
-  const modelLabel = catalog?.model || "Model";
-  $("model-btn").textContent = modelLabel;
+  $("model-btn").textContent = currentModelLabel();
   $("lang-btn").textContent = langLabel(voiceSettings.lang);
   const ttsBtn = $("tts-btn");
   ttsBtn.classList.toggle("active", voiceSettings.tts === true);
@@ -530,12 +621,11 @@ function render(): void {
   ttsBtn.title = voiceSettings.tts === true ? "Spoken replies are on" : "Read replies aloud";
 
   const timeline = $("timeline");
-  const nearBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 140;
+  const nearBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 160;
   const previousTop = timeline.scrollTop;
-  timeline.innerHTML =
-    ui.items.length === 0
-      ? `<div class="empty">${ui.catalog ? "Send a message to start." : "Loading session…"}</div>`
-      : ui.items.map(itemHtml).join("");
+  const working = ui.busy ? `<div class="working-row"><span class="spinner"></span><span>${escapeHtml(ui.activity || "Working…")}</span></div>` : "";
+  const hasContent = ui.items.some((item) => item.kind !== "loaded");
+  timeline.innerHTML = !hasContent && !ui.busy ? emptyHtml() : ui.items.map(itemHtml).join("") + working;
   if (nearBottom) timeline.scrollTop = timeline.scrollHeight;
   else timeline.scrollTop = previousTop;
 
@@ -549,7 +639,7 @@ function render(): void {
   sendBtn.classList.toggle("hidden", ui.busy && !hasText);
   $("mic-btn").classList.toggle("recording", recording);
   ($("mic-btn") as HTMLButtonElement).disabled = transcribing;
-  $("composer-status").textContent = ui.activity || (ui.queued > 0 ? `${ui.queued} queued` : "");
+  $("composer-status").textContent = ui.queued > 0 ? `${ui.queued} queued` : "";
 }
 
 function promptChoices(q: QuestionEvent): Array<{ label: string; value?: string; pick?: number; primary?: boolean }> {
@@ -634,8 +724,18 @@ function renderPrompt(): void {
       ? `<input id="prompt-input" class="prompt-input" placeholder="Or say what to do instead" ${disabled ? "disabled" : ""}>`
       : "";
   const sendButton = isText || q.kind === "approval" || q.kind === "write-approval" ? `<button class="btn ${isText ? "primary" : ""}" data-action="${isText ? "answer-text" : "deny-text"}" ${disabled ? "disabled" : ""}>${isText ? "Send" : "Deny with note"}</button>` : "";
+  const eyebrow =
+    q.type === "pick"
+      ? { icon: "message", label: "Choose an option", warn: false }
+      : q.kind === "approval"
+        ? { icon: "terminal", label: "Command approval", warn: true }
+        : q.kind === "write-approval"
+          ? { icon: "edit", label: "File change", warn: true }
+          : q.kind === "confirm"
+            ? { icon: "alert", label: "Confirm", warn: false }
+            : { icon: "message", label: "Question", warn: false };
   box.classList.remove("hidden");
-  box.innerHTML = `<div class="prompt-title">${escapeHtml(title)}</div>${code ? `<pre class="prompt-code">${escapeHtml(code)}</pre>` : ""}${inputRow}<div class="prompt-choices">${buttons}${sendButton}</div>`;
+  box.innerHTML = `<div class="prompt-eyebrow ${eyebrow.warn ? "warn" : ""}">${ico(eyebrow.icon)}${eyebrow.label}</div><div class="prompt-title">${escapeHtml(title)}</div>${code ? `<pre class="prompt-code">${escapeHtml(code)}</pre>` : ""}${inputRow}<div class="prompt-choices">${buttons}${sendButton}</div>`;
 }
 
 function renderVoiceStatus(): void {
@@ -681,12 +781,16 @@ function closeDrawer(): void {
   $("drawer-backdrop").classList.add("hidden");
 }
 
+function avatarLabel(text: string): string {
+  return (text.trim()[0] ?? "S").toUpperCase();
+}
+
 async function openDrawer(): Promise<void> {
   syncBackButton();
   $("drawer").classList.remove("hidden");
   $("drawer-backdrop").classList.remove("hidden");
   const content = $("drawer-content");
-  content.innerHTML = `<div class="muted">Loading sessions…</div>`;
+  content.innerHTML = `<div class="empty-loading pad"><span class="spinner"></span>Loading sessions…</div>`;
   await refreshRunning();
   const catalog = ui.catalog;
   const saved = (catalog?.sessions ?? []).filter((s) => !runningSessions.some((r) => r.savedId === s.id));
@@ -695,28 +799,40 @@ async function openDrawer(): Promise<void> {
     if (s.workspace && !workspaces.has(s.workspace.toLowerCase())) workspaces.set(s.workspace.toLowerCase(), s.workspace);
   }
   if (catalog?.workspace) workspaces.set(catalog.workspace.toLowerCase(), catalog.workspace);
+  $("drawer-count").textContent = runningSessions.length > 0 ? `${runningSessions.length} active` : "";
   const runningHtml = runningSessions
     .map((s) => {
       const current = attached?.sessionId === s.id;
       const badge = s.pending === "question" || s.pending === "pick" ? "needs you" : s.busy ? "busy" : "idle";
-      return `<button class="drawer-item ${current ? "current" : ""}" data-action="open-running" data-session-id="${escapeHtml(s.id)}"><div class="di-main"><strong>${escapeHtml(s.title || "Untitled session")}</strong><span>${escapeHtml(s.cwd)}</span></div><span class="badge ${badge.replace(/\s/g, "-")}">${badge}</span></button>`;
+      const title = s.title || "Untitled session";
+      return `<button class="drawer-item ${current ? "current" : ""}" data-action="open-running" data-session-id="${escapeHtml(s.id)}">
+        <span class="drawer-avatar">${escapeHtml(avatarLabel(title))}</span>
+        <span class="di-main"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(folderLabel(s.cwd))}</span></span>
+        <span class="badge ${badge.replace(/\s/g, "-")}">${badge}</span>
+      </button>`;
     })
     .join("");
   const savedHtml = saved
     .slice(0, 40)
-    .map(
-      (s) =>
-        `<button class="drawer-item" data-action="resume" data-id="${escapeHtml(s.id)}" data-cwd="${escapeHtml(s.workspace)}"><div class="di-main"><strong>${escapeHtml(s.title || "Untitled session")}</strong><span>${escapeHtml(s.workspace)}</span></div></button>`,
-    )
+    .map((s) => {
+      const title = s.title || "Untitled session";
+      return `<button class="drawer-item" data-action="resume" data-id="${escapeHtml(s.id)}" data-cwd="${escapeHtml(s.workspace)}">
+        <span class="drawer-avatar">${escapeHtml(avatarLabel(title))}</span>
+        <span class="di-main"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(folderLabel(s.workspace))}</span></span>
+      </button>`;
+    })
     .join("");
   const workspaceHtml = [...workspaces.values()]
-    .map((w) => `<button class="drawer-item" data-action="new-in" data-cwd="${escapeHtml(w)}"><div class="di-main"><strong>New session</strong><span>${escapeHtml(w)}</span></div><span class="badge">＋</span></button>`)
+    .map(
+      (w) =>
+        `<button class="drawer-item" data-action="new-in" data-cwd="${escapeHtml(w)}"><span class="drawer-avatar">${ico("message")}</span><span class="di-main"><strong>New session</strong><span>${escapeHtml(folderLabel(w))}</span></span><span class="badge new">+</span></button>`,
+    )
     .join("");
   content.innerHTML = `
     ${runningHtml ? `<div class="drawer-section">Running</div>${runningHtml}` : ""}
-    ${workspaceHtml ? `<div class="drawer-section">New session</div>${workspaceHtml}` : ""}
-    ${savedHtml ? `<div class="drawer-section">Saved</div>${savedHtml}` : ""}
-    ${!runningHtml && !savedHtml && !workspaceHtml ? `<div class="muted">No sessions yet. Send a message to start one in this folder.</div>` : ""}
+    ${workspaceHtml ? `<div class="drawer-section">Start a session</div>${workspaceHtml}` : ""}
+    ${savedHtml ? `<div class="drawer-section">Recent</div>${savedHtml}` : ""}
+    ${!runningHtml && !savedHtml && !workspaceHtml ? `<div class="muted pad">No sessions yet. Send a message to start one in this folder.</div>` : ""}
   `;
 }
 
@@ -728,7 +844,7 @@ function closeSheet(): void {
 
 function openSheet(title: string, bodyHtml: string): void {
   syncBackButton();
-  $("sheet-content").innerHTML = `<div class="sheet-head"><strong>${escapeHtml(title)}</strong><button class="icon-btn" data-action="close-sheet" aria-label="Close">×</button></div>${bodyHtml}`;
+  $("sheet-content").innerHTML = `<div class="sheet-head"><strong>${escapeHtml(title)}</strong><button class="icon-btn" data-action="close-sheet" aria-label="Close">${ico("x")}</button></div>${bodyHtml}`;
   $("sheet").classList.remove("hidden");
   $("sheet-backdrop").classList.remove("hidden");
 }
@@ -958,6 +1074,24 @@ async function transcribeBlob(blob: Blob, seconds: number, inputLang: string): P
   }
 }
 
+async function copyWithFeedback(text: string, button: HTMLElement, defaultLabel: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    if (!button.dataset.busyCopy) {
+      button.dataset.busyCopy = "1";
+      const original = button.innerHTML;
+      button.textContent = "Copied";
+      setTimeout(() => {
+        delete button.dataset.busyCopy;
+        button.innerHTML = original;
+        if (defaultLabel.length === 0) button.textContent = defaultLabel;
+      }, 1200);
+    }
+  } catch {
+    /* clipboard is optional */
+  }
+}
+
 function setLanguage(lang: string): void {
   voiceSettings = { ...voiceSettings, lang: lang as VoiceSettings["lang"] };
   closeSheet();
@@ -1061,10 +1195,25 @@ function bindEvents(): void {
   $("timeline").addEventListener("click", (event) => {
     const target = (event.target as HTMLElement).closest<HTMLElement>("[data-action]");
     if (target === null) return;
-    if (target.dataset.action === "speak") {
+    const action = target.dataset.action;
+    if (action === "speak") {
       const id = Number(target.dataset.id);
       const item = ui.items.find((it) => it.id === id);
       if (item?.kind === "assistant") void speakReply(item.id, item.text);
+    } else if (action === "copy-reply") {
+      const id = Number(target.dataset.id);
+      const item = ui.items.find((it) => it.id === id);
+      if (item?.kind === "assistant") void copyWithFeedback(item.text, target, "Copy");
+    } else if (action === "copy-code") {
+      const block = target.closest(".code-block");
+      const code = block?.querySelector("pre")?.textContent ?? "";
+      if (code.length > 0) void copyWithFeedback(code, target, "Copy");
+    } else if (action === "starter" && typeof target.dataset.prompt === "string") {
+      const input = $("input") as HTMLTextAreaElement;
+      input.value = target.dataset.prompt;
+      resizeInput();
+      input.focus();
+      render();
     }
   });
 

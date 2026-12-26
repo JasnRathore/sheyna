@@ -52,7 +52,6 @@ type RemoteStatus = {
   running: boolean;
   devices: RemoteDevice[];
   url?: string | null;
-  desktopUrl?: string | null;
   error?: string;
   tailscale?: { installed: boolean; backendState: string; dnsName?: string | null; error?: string };
 };
@@ -60,7 +59,6 @@ type RemotePairing = {
   code: string;
   expiresAt: string;
   url?: string | null;
-  desktopUrl?: string | null;
   pairingUrl?: string;
 };
 
@@ -212,7 +210,6 @@ export function SettingsView({
   const visibleTabs = web ? TABS.filter((item) => item.id !== "paths" && item.id !== "update" && item.id !== "remote") : TABS;
   const [tab, setTab] = useState<Tab>("startup");
   const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
-  const [remoteLoaded, setRemoteLoaded] = useState(false);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [remoteBusy, setRemoteBusy] = useState<string | null>(null);
   const [remoteNotice, setRemoteNotice] = useState<{ level: "ok" | "error" | "info"; text: string } | null>(null);
@@ -323,8 +320,16 @@ export function SettingsView({
   }, [tab, pathsLoaded]);
 
   useEffect(() => {
-    if (tab === "remote" && !remoteLoaded) void loadRemote();
-  }, [tab, remoteLoaded]);
+    if (tab !== "remote") return;
+    void loadRemote();
+    const timer = setInterval(() => void loadRemote(true), 2500);
+    const onFocus = () => void loadRemote(true);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [tab]);
 
   // Each section starts at its top; the pane that scrolls belongs to the app shell.
   useEffect(() => {
@@ -346,19 +351,20 @@ export function SettingsView({
     }
   };
 
-  async function loadRemote(): Promise<void> {
-    setRemoteLoading(true);
-    setRemoteNotice(null);
+  async function loadRemote(silent = false): Promise<void> {
+    if (!silent) {
+      setRemoteLoading(true);
+      setRemoteNotice(null);
+    }
     try {
       const raw = await tauri().core.invoke<string>("remote_status");
       const status = JSON.parse(raw) as RemoteStatus;
       setRemoteStatus(status);
       if (!status.enabled) setRemotePairing(null);
     } catch (err) {
-      setRemoteNotice({ level: "error", text: err instanceof Error ? err.message : String(err) });
+      if (!silent) setRemoteNotice({ level: "error", text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setRemoteLoaded(true);
-      setRemoteLoading(false);
+      if (!silent) setRemoteLoading(false);
     }
   }
 
@@ -370,7 +376,6 @@ export function SettingsView({
       const result = JSON.parse(raw) as {
         enabled?: boolean;
         url?: string | null;
-        desktopUrl?: string | null;
         pairing?: { code: string; expiresAt: string };
         pairingUrl?: string;
       };
@@ -378,7 +383,6 @@ export function SettingsView({
         setRemotePairing({
           ...result.pairing,
           url: result.url ?? null,
-          desktopUrl: result.desktopUrl ?? null,
           ...(result.pairingUrl !== undefined ? { pairingUrl: result.pairingUrl } : {}),
         });
       }
@@ -1497,7 +1501,7 @@ export function SettingsView({
                     <Button
                       variant={remoteStatus?.enabled ? "outline" : "default"}
                       size="sm"
-                      disabled={remoteBusy !== null || remoteLoading || (remoteStatus === null && remoteLoaded)}
+                      disabled={remoteBusy !== null || remoteLoading}
                       onClick={() => {
                         if (remoteStatus?.enabled) void disableRemote();
                         else void enableRemote();
@@ -1516,25 +1520,14 @@ export function SettingsView({
 
               {remoteStatus?.enabled && (
                 <>
-                  <Group title="Addresses">
+                  <Group title="Address">
                     {remoteStatus.url && (
                       <Row
-                        title="Mobile / Android URL"
-                        description={remoteStatus.url}
+                        title="sheyna remote URL"
+                        description={`${remoteStatus.url} — Android and desktop browsers get the right interface automatically.`}
                         control={
-                          <Button variant="outline" size="sm" onClick={() => void copyRemote(remoteStatus.url ?? "", "mobile")}>
-                            {remoteCopied === "mobile" ? "Copied" : "Copy"}
-                          </Button>
-                        }
-                      />
-                    )}
-                    {remoteStatus.url && (
-                      <Row
-                        title="Desktop web app"
-                        description={`${remoteStatus.url}/desktop/`}
-                        control={
-                          <Button variant="outline" size="sm" onClick={() => void copyRemote(`${remoteStatus.url}/desktop/`, "desktop")}>
-                            {remoteCopied === "desktop" ? "Copied" : "Copy"}
+                          <Button variant="outline" size="sm" onClick={() => void copyRemote(remoteStatus.url ?? "", "url")}>
+                            {remoteCopied === "url" ? "Copied" : "Copy"}
                           </Button>
                         }
                       />
@@ -1566,7 +1559,7 @@ export function SettingsView({
                           <p className="text-muted-foreground px-1 font-mono text-xs break-all">{remotePairing.pairingUrl}</p>
                         )}
                         <p className="text-muted-foreground px-1 text-xs">
-                          On Android open the sheyna app or the pairing link in Chrome and enter this code once. On a computer open the Desktop web app URL and enter the same code.
+                          Open the URL on Android (sheyna app or Chrome) or on a desktop browser and enter this code once. Each device gets the right interface automatically.
                         </p>
                       </>
                     ) : (

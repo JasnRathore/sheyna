@@ -988,9 +988,13 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<void> {
           return;
         }
         if (method === "GET" || method === "HEAD") {
+          const mobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(String(req.headers["user-agent"] ?? ""));
+          const mobileRequested = mobileUa || url.searchParams.has("mobile");
           const route =
             pathname === "/"
-              ? "/index.html"
+              ? mobileRequested
+                ? "/index.html"
+                : "/desktop/index.html"
               : pathname === "/desktop" || pathname === "/desktop/"
                 ? "/desktop/index.html"
                 : pathname;
