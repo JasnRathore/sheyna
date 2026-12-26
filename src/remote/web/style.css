@@ -272,6 +272,8 @@ svg { flex-shrink: 0; }
 }
 .latest svg { width: 13px; height: 13px; }
 
+/* Keep closed tool summaries at their natural height in long conversations. */
+.timeline > * { flex-shrink: 0; }
 .item { min-width: 0; animation: rise 0.18s ease-out; }
 @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .item.user { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
@@ -352,12 +354,12 @@ svg { flex-shrink: 0; }
 /* Tool steps and folds */
 details.item {
   border: 1px solid var(--border);
-  border-radius: 13px;
+  border-radius: 8px;
   background: var(--surface);
   overflow: hidden;
 }
 details.item > summary {
-  padding: 10px 12px;
+  padding: 8px 12px;
   cursor: pointer;
   font-size: 13px;
   color: var(--fg);
@@ -382,20 +384,18 @@ details.item > summary::after {
 details.item[open] > summary::after { transform: rotate(45deg); }
 details.item[open] > summary { border-bottom: 1px solid var(--border); }
 .step-icon {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
+  width: 14px;
+  height: 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--surface-2);
   color: var(--fg-muted);
   flex-shrink: 0;
 }
 .step-icon svg { width: 14px; height: 14px; }
-.step-icon.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
-.step-icon.fail { color: var(--danger); background: var(--danger-soft); }
-.step-icon.run { color: var(--brand); background: var(--brand-soft); }
+.step-icon.ok { color: var(--ok); }
+.step-icon.fail, .step-failure { color: var(--danger); }
+.step-icon.run { color: var(--brand); }
 .step-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .step-meta { font-size: 11px; color: var(--fg-subtle); flex-shrink: 0; margin-left: auto; }
 .step-meta .plus { color: var(--ok); }

@@ -95,6 +95,11 @@ export function initialUi(): UiState {
 
 const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
 
+export function visibleItems(items: UiItem[]): UiItem[] {
+  // Keep leading whitespace in the stream for indented text that may arrive later.
+  return items.filter((item) => item.kind !== "assistant" || item.text.trim().length > 0);
+}
+
 export function reduceUi(state: UiState, e: BridgeEvent): UiState {
   const last = state.items.at(-1);
   const add = (item: object, base = state): UiState => ({

@@ -3,6 +3,7 @@ import {
   initialUi,
   reduceUi,
   renderMarkdown,
+  visibleItems,
   type BridgeEvent,
   type QuestionEvent,
   type Row,
@@ -42,7 +43,7 @@ let runningSessions: RunningSession[] = [];
 let recorder: MediaRecorder | null = null;
 let recording = false;
 let micHeld = false;
-let recordingChunks: Blob[] = [];
+let openingMic = false;
 let recordingStarted = 0;
 let recordingTimer: ReturnType<typeof setTimeout> | null = null;
 let ambiguity: { phrase: string; candidates: Array<{ term: string; kind: string; path?: string }> } | null = null;
@@ -568,14 +569,15 @@ function summarizeRows(rows: Row[]): string {
   const count = (re: RegExp) => tools.filter((tool) => re.test(tool.text)).length;
   const parts = [
     [count(/^read /), "read", "file"],
-    [count(/^(edit|write) /), "edited", "file"],
+    [count(/^(edit|write) /), "changed", "file"],
     [count(/^shell /), "ran", "command"],
-    [count(/^(?!(read|edit|write|shell) )/), "step", "step"],
+    [count(/^(?!(read|edit|write|shell) )/), "did", "other step"],
   ] as const;
-  return parts
+  const summary = parts
     .filter(([n]) => n > 0)
     .map(([n, verb, noun]) => `${verb} ${n} ${noun}${n > 1 ? "s" : ""}`)
-    .join(" · ");
+    .join(", ");
+  return summary.charAt(0).toUpperCase() + summary.slice(1);
 }
 
 function diffStats(rows: Row[]): { files: number; add: number; del: number } {
@@ -642,12 +644,13 @@ function itemHtml(item: UiItem): string {
     case "step": {
       const failed = item.rows.some((row) => row.kind !== "script" && !row.ok);
       const stats = diffStats(item.rows);
-      const title = stats.files > 0 && item.done ? `Edited ${stats.files} file${stats.files === 1 ? "" : "s"}` : summarizeRows(item.rows);
+      const title = summarizeRows(item.rows);
+      const failure = failed ? '<span class="step-failure"> (something failed)</span>' : "";
       const meta = stats.files > 0 ? `<span class="step-meta"><span class="plus">+${stats.add}</span> <span class="minus">-${stats.del}</span></span>` : "";
       const icon = !item.done
         ? `<span class="step-icon run"><span class="spinner"></span></span>`
         : `<span class="step-icon ${failed ? "fail" : "ok"}">${ico(failed ? "alert" : "check")}</span>`;
-      return `<details class="item step-card" ${!item.done || failed ? "open" : ""}><summary>${icon}<span class="step-title">${escapeHtml(title)}</span>${meta}</summary><div class="step-body">${item.rows.map(rowHtml).join("")}</div></details>`;
+      return `<details class="item step-card" ${!item.done || failed ? "open" : ""}><summary>${icon}<span class="step-title">${escapeHtml(title)}</span>${failure}${meta}</summary><div class="step-body">${item.rows.map(rowHtml).join("")}</div></details>`;
     }
     case "loaded": {
       const bits = [item.project, item.skills > 0 ? `${item.skills} skills` : "", item.commands.length > 0 ? `${item.commands.length} commands` : ""].filter(Boolean);
@@ -679,8 +682,9 @@ function render(): void {
   const nearBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 160;
   const previousTop = timeline.scrollTop;
   const working = ui.busy ? `<div class="working-row"><span class="spinner"></span><span>${escapeHtml(ui.activity || "Working…")}</span></div>` : "";
-  const hasContent = ui.items.some((item) => item.kind !== "loaded");
-  timeline.innerHTML = !hasContent && !ui.busy ? emptyHtml() : ui.items.map(itemHtml).join("") + working;
+  const items = visibleItems(ui.items);
+  const hasContent = items.some((item) => item.kind !== "loaded");
+  timeline.innerHTML = !hasContent && !ui.busy ? emptyHtml() : items.map(itemHtml).join("") + working;
   if (nearBottom) timeline.scrollTop = timeline.scrollHeight;
   else timeline.scrollTop = previousTop;
 
@@ -1041,30 +1045,43 @@ function resizeInput(): void {
   input.style.height = Math.min(160, input.scrollHeight) + "px";
 }
 
+async function openMicrophone(): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    if (!micHeld || !(err instanceof DOMException) || err.name !== "NotReadableError") throw err;
+    // Some Android audio routes fail to initialize WebRTC voice processing.
+    return navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+  }
+}
+
 function startRecording(): void {
-  if (recording || transcribing) return;
+  if (recording || openingMic || transcribing) return;
+  openingMic = true;
   voiceError = "";
   const inputLang = voiceSettings.lang === "hi-IN" || voiceSettings.lang === "mr-IN" || voiceSettings.lang === "en-IN" ? voiceSettings.lang : "auto";
   void (async () => {
+    let stream: MediaStream | undefined;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await openMicrophone();
       // A first-use permission dialog cancels the pointer press; do not start a ghost recording.
       if (!micHeld) {
         for (const track of stream.getTracks()) track.stop();
         return;
       }
       const rec = new MediaRecorder(stream);
-      recordingChunks = [];
+      const recordingChunks: Blob[] = [];
       rec.ondataavailable = (event) => {
         if (event.data.size > 0) recordingChunks.push(event.data);
       };
       rec.onstop = () => {
         const seconds = Math.max(0.1, (Date.now() - recordingStarted) / 1000);
-        for (const track of stream.getTracks()) track.stop();
+        for (const track of rec.stream.getTracks()) track.stop();
         recorder = null;
         recording = false;
         const blob = new Blob(recordingChunks, { type: rec.mimeType || "audio/webm" });
-        recordingChunks = [];
         if (blob.size === 0) {
           voiceError = "No audio was recorded. Hold the button and speak, then try again.";
           render();
@@ -1072,16 +1089,22 @@ function startRecording(): void {
         }
         void transcribeBlob(blob, seconds, inputLang);
       };
+      rec.start();
       recorder = rec;
       recordingStarted = Date.now();
-      rec.start();
       recording = true;
       render();
       recordingTimer = setTimeout(() => stopRecording(), 30_000);
     } catch (err) {
+      for (const track of stream?.getTracks() ?? []) track.stop();
+      recorder = null;
       recording = false;
-      voiceError = "Microphone unavailable: " + (err instanceof Error ? err.message : String(err)) + ". You can still type.";
+      voiceError = err instanceof DOMException && err.name === "NotReadableError"
+        ? "Check Android mic access and close other apps using the microphone, then hold to retry."
+        : "Microphone unavailable: " + (err instanceof Error ? err.message : String(err)) + ". You can still type.";
       render();
+    } finally {
+      openingMic = false;
     }
   })();
 }

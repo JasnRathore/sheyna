@@ -1,8 +1,37 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { escapeHtml, initialUi, reduceUi, renderMarkdown } from "../src/remote/web/model.js";
+import { escapeHtml, initialUi, reduceUi, renderMarkdown, visibleItems } from "../src/remote/web/model.js";
 
 describe("mobile remote UI model", () => {
+  it("keeps tool cards and only shows actions for actual replies between calls", () => {
+    let state = initialUi();
+    for (const file of ["a.ts", "b.ts"]) {
+      state = reduceUi(state, { type: "delta", text: "\n" });
+      state = reduceUi(state, { type: "textEnd" });
+      state = reduceUi(state, { type: "exec", code: "read()" });
+      state = reduceUi(state, { type: "tool", text: "read " + file, ok: true, diff: [] });
+      state = reduceUi(state, { type: "exec_result", ok: true, output: "ok" });
+    }
+    state = reduceUi(state, { type: "assistant", text: "Done" });
+    const items = visibleItems(state.items);
+    assert.deepEqual(items.map((item) => item.kind), ["step", "step", "assistant"]);
+    assert.deepEqual(items.flatMap((item) => item.kind === "step" ? item.rows.filter((r) => r.kind === "tool").map((r) => r.text) : []),
+      ["read a.ts", "read b.ts"]);
+  });
+
+  it("hides blank replies and preserves indentation when streaming resumes", () => {
+    let state = reduceUi(initialUi(), { type: "assistant", text: " \n", seq: 1 });
+    state = reduceUi(state, { type: "delta", text: "  ", seq: 2 });
+    assert.deepEqual(visibleItems(state.items), []);
+    state = reduceUi(state, { type: "delta", text: "Hello", seq: 3 });
+    state = reduceUi(state, { type: "textEnd", seq: 4 });
+    state = reduceUi(state, { type: "assistant", text: "", seq: 5 });
+    const items = visibleItems(state.items);
+    assert.equal(items.length, 1);
+    assert.equal(items[0]?.kind === "assistant" && items[0].text, "  Hello");
+    assert.equal(state.lastSeq, 5);
+  });
+
   it("reduces streamed replies, tool steps, approvals and catalogs", () => {
     let state = initialUi();
     state = reduceUi(state, { type: "catalog", model: "sarvam-105b", mode: "edit", providerGroups: [{ provider: "sarvam", models: [{ id: "sarvam-105b", name: "Sarvam" }] }] } as never);
